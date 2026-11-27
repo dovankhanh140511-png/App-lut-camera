@@ -60,6 +60,7 @@ jobs:
 
           cat << 'EOF' > app/proguard-rules.pro
           -keepattributes *Annotation*
+          -keep class com.cinecolor.reno.** { *; }
           EOF
 
           cat << 'EOF' > app/build.gradle.kts
@@ -77,8 +78,8 @@ jobs:
                   applicationId = "com.cinecolor.reno"
                   minSdk = 30
                   targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0.0"
+                  versionCode = 2
+                  versionName = "2.0.0"
               }
 
               signingConfigs {
@@ -92,13 +93,8 @@ jobs:
 
               buildTypes {
                   release {
-                      isMinifyEnabled = true
-                      isShrinkResources = true
+                      isMinifyEnabled = false
                       signingConfig = signingConfigs.getByName("release")
-                      proguardFiles(
-                          getDefaultProguardFile("proguard-android-optimize.txt"),
-                          "proguard-rules.pro"
-                      )
                   }
               }
 
@@ -125,6 +121,7 @@ jobs:
               implementation("androidx.compose.material3:material3")
               implementation("androidx.compose.material:material-icons-core")
               implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+              implementation("androidx.exifinterface:exifinterface:1.3.7")
           }
           EOF
 
@@ -144,7 +141,7 @@ jobs:
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
-                      android:screenOrientation="sensorLandscape"
+                      android:screenOrientation="sensor"
                       android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -175,41 +172,17 @@ jobs:
           import android.content.ContentValues
           import android.content.Context
           import android.content.pm.PackageManager
-          import android.graphics.Bitmap
-          import android.graphics.BitmapFactory
-          import android.graphics.ImageFormat
-          import android.graphics.SurfaceTexture
+          import android.graphics.*
           import android.hardware.camera2.*
           import android.hardware.camera2.params.ColorSpaceTransform
           import android.hardware.camera2.params.MeteringRectangle
           import android.hardware.camera2.params.OutputConfiguration
           import android.hardware.camera2.params.RggbChannelVector
           import android.hardware.camera2.params.SessionConfiguration
-          import android.media.AudioFormat
-          import android.media.AudioRecord
-          import android.media.ImageReader
-          import android.media.MediaCodec
-          import android.media.MediaCodecInfo
-          import android.media.MediaCodecList
-          import android.media.MediaFormat
-          import android.media.MediaMuxer
-          import android.media.MediaRecorder
+          import android.media.*
           import android.net.Uri
-          import android.opengl.EGL14
-          import android.opengl.EGLConfig
-          import android.opengl.EGLContext
-          import android.opengl.EGLDisplay
-          import android.opengl.EGLExt
-          import android.opengl.EGLSurface
-          import android.opengl.GLES11Ext
-          import android.opengl.GLES30
-          import android.opengl.GLUtils
-          import android.opengl.Matrix
-          import android.os.Build
-          import android.os.Bundle
-          import android.os.Handler
-          import android.os.HandlerThread
-          import android.os.ParcelFileDescriptor
+          import android.opengl.*
+          import android.os.*
           import android.provider.MediaStore
           import android.provider.OpenableColumns
           import android.util.Range
@@ -223,11 +196,7 @@ jobs:
           import androidx.activity.compose.setContent
           import androidx.activity.result.contract.ActivityResultContracts
           import androidx.activity.viewModels
-          import androidx.compose.foundation.BorderStroke
-          import androidx.compose.foundation.Canvas
-          import androidx.compose.foundation.background
-          import androidx.compose.foundation.border
-          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.*
           import androidx.compose.foundation.gestures.detectTapGestures
           import androidx.compose.foundation.layout.*
           import androidx.compose.foundation.lazy.LazyRow
@@ -258,6 +227,7 @@ jobs:
           import androidx.core.view.WindowCompat
           import androidx.core.view.WindowInsetsCompat
           import androidx.core.view.WindowInsetsControllerCompat
+          import androidx.exifinterface.media.ExifInterface
           import androidx.lifecycle.AndroidViewModel
           import androidx.lifecycle.viewModelScope
           import kotlinx.coroutines.Dispatchers
@@ -268,13 +238,7 @@ jobs:
           import kotlinx.coroutines.flow.update
           import kotlinx.coroutines.launch
           import kotlinx.coroutines.withContext
-          import java.io.BufferedReader
-          import java.io.ByteArrayOutputStream
-          import java.io.File
-          import java.io.FileInputStream
-          import java.io.FileOutputStream
-          import java.io.InputStream
-          import java.io.InputStreamReader
+          import java.io.*
           import java.nio.ByteBuffer
           import java.nio.ByteOrder
           import java.nio.FloatBuffer
@@ -294,8 +258,11 @@ jobs:
           enum class LensOption(val label: String, val zoomRatio: Float) { ULTRAWIDE("0.6x", 0.6f), MAIN("1x", 1.0f), TELE("2x", 2.0f) }
           data class ResolvedLens(val option: LensOption, val cameraIdToOpen: String, val logicalZoomRatio: Float, val isDirectPhysical: Boolean)
           enum class CaptureMode { VIDEO, PHOTO }
-          enum class VideoResolution(val label: String, val width: Int, val height: Int) { FHD("1080p", 1920, 1080), UHD_4K("4K", 3840, 2160) }
-          enum class FrameGuide(val label: String) { NONE("Off"), THIRDS("Thirds"), RATIO_16_9("16:9"), RATIO_239("2.39:1"), RATIO_9_16("9:16") }
+          enum class VideoResolution(val label: String) { FHD("1080p"), UHD_4K("4K") }
+          enum class AspectRatio(val label: String, val value: Float) {
+              RATIO_16_9("16:9", 16f/9f), RATIO_9_16("9:16", 9f/16f),
+              RATIO_4_3("4:3", 4f/3f), RATIO_3_4("3:4", 3f/4f), RATIO_1_1("1:1", 1f)
+          }
 
           data class ManualCameraSettings(
               val fps: Int = 24,
@@ -325,70 +292,39 @@ jobs:
           )
 
           object CubeLutParser {
-              fun parseMetadataOnly(file: File): CubeLutInfo {
-                  FileInputStream(file).use { stream ->
-                      val reader = BufferedReader(InputStreamReader(stream))
-                      var title = file.nameWithoutExtension
-                      var size = 0
-                      reader.forEachLine { raw ->
-                          val line = raw.trim()
-                          if (line.isEmpty() || line.startsWith("#")) return@forEachLine
-                          when {
-                              line.startsWith("TITLE", true) -> title = line.substringAfter("TITLE", "").trim().removeSurrounding("\"").ifBlank { file.nameWithoutExtension }
-                              line.startsWith("LUT_3D_SIZE", true) -> size = line.substringAfter("LUT_3D_SIZE").trim().toIntOrNull() ?: 0
-                          }
-                          if (size > 0 && title.isNotBlank()) return@forEachLine
-                      }
-                      require(size in 2..65) { "LUT_3D_SIZE không hợp lệ ($size)" }
-                      return CubeLutInfo(file.name, title, file.name, size, file.absolutePath)
+              fun parseMetadataOnly(file: File): CubeLutInfo = FileInputStream(file).use { stream ->
+                  val reader = BufferedReader(InputStreamReader(stream))
+                  var title = file.nameWithoutExtension; var size = 0
+                  reader.forEachLine { raw ->
+                      val line = raw.trim()
+                      if (line.startsWith("TITLE", true)) title = line.substringAfter("TITLE", "").trim().removeSurrounding("\"").ifBlank { file.nameWithoutExtension }
+                      if (line.startsWith("LUT_3D_SIZE", true)) size = line.substringAfter("LUT_3D_SIZE").trim().toIntOrNull() ?: 0
                   }
+                  require(size in 2..65) { "LUT_3D_SIZE không hợp lệ ($size)" }
+                  CubeLutInfo(file.name, title, file.name, size, file.absolutePath)
               }
-
               fun parseFull(file: File): ParsedCubeLut = FileInputStream(file).use { parseStream(it, file.name, file.absolutePath) }
-
               private fun parseStream(inputStream: InputStream, fileName: String, filePath: String): ParsedCubeLut {
                   val reader = BufferedReader(InputStreamReader(inputStream))
-                  var title = fileName.substringBeforeLast('.')
-                  var size = 0
-                  val domainMin = floatArrayOf(0f, 0f, 0f)
-                  val domainMax = floatArrayOf(1f, 1f, 1f)
-                  val rawRgb = ArrayList<Float>(33 * 33 * 33 * 3)
-                  var line: String?
+                  var title = fileName.substringBeforeLast('.'); var size = 0
+                  val domainMin = floatArrayOf(0f, 0f, 0f); val domainMax = floatArrayOf(1f, 1f, 1f)
+                  val rawRgb = ArrayList<Float>(33 * 33 * 33 * 3); var line: String?
                   while (reader.readLine().also { line = it } != null) {
-                      val t = line!!.trim()
-                      if (t.isEmpty() || t.startsWith("#")) continue
+                      val t = line!!.trim(); if (t.isEmpty() || t.startsWith("#")) continue
                       when {
                           t.startsWith("TITLE", true) -> title = t.substringAfter("TITLE", "").trim().removeSurrounding("\"").ifBlank { title }
                           t.startsWith("LUT_3D_SIZE", true) -> size = t.substringAfter("LUT_3D_SIZE").trim().toIntOrNull() ?: 0
-                          t.startsWith("DOMAIN_MIN", true) -> {
-                              val p = t.split(Regex("\\s+"))
-                              if (p.size >= 4) { domainMin[0] = p[1].toFloatOrNull() ?: 0f; domainMin[1] = p[2].toFloatOrNull() ?: 0f; domainMin[2] = p[3].toFloatOrNull() ?: 0f }
-                          }
-                          t.startsWith("DOMAIN_MAX", true) -> {
-                              val p = t.split(Regex("\\s+"))
-                              if (p.size >= 4) { domainMax[0] = p[1].toFloatOrNull() ?: 1f; domainMax[1] = p[2].toFloatOrNull() ?: 1f; domainMax[2] = p[3].toFloatOrNull() ?: 1f }
-                          }
+                          t.startsWith("DOMAIN_MIN", true) -> { val p = t.split(Regex("\\s+")); if (p.size >= 4) { domainMin[0] = p[1].toFloatOrNull() ?: 0f; domainMin[1] = p[2].toFloatOrNull() ?: 0f; domainMin[2] = p[3].toFloatOrNull() ?: 0f } }
+                          t.startsWith("DOMAIN_MAX", true) -> { val p = t.split(Regex("\\s+")); if (p.size >= 4) { domainMax[0] = p[1].toFloatOrNull() ?: 1f; domainMax[1] = p[2].toFloatOrNull() ?: 1f; domainMax[2] = p[3].toFloatOrNull() ?: 1f } }
                           t.startsWith("LUT_1D_SIZE", true) -> throw IllegalArgumentException("Chỉ hỗ trợ 3D .cube LUT")
-                          else -> {
-                              val p = t.split(Regex("\\s+"))
-                              if (p.size >= 3) {
-                                  val r = p[0].toFloatOrNull(); val g = p[1].toFloatOrNull(); val b = p[2].toFloatOrNull()
-                                  if (r != null && g != null && b != null) { rawRgb.add(r); rawRgb.add(g); rawRgb.add(b) }
-                              }
-                          }
+                          else -> { val p = t.split(Regex("\\s+")); if (p.size >= 3) { val r = p[0].toFloatOrNull(); val g = p[1].toFloatOrNull(); val b = p[2].toFloatOrNull(); if (r != null && g != null && b != null) { rawRgb.add(r); rawRgb.add(g); rawRgb.add(b) } } }
                       }
                   }
                   require(size in 2..65) { "LUT_3D_SIZE không hợp lệ: $size" }
-                  val expected = size * size * size
-                  require(rawRgb.size >= expected * 3) { "Thiếu dữ liệu màu trong .cube" }
+                  val expected = size * size * size; require(rawRgb.size >= expected * 3) { "Thiếu dữ liệu màu" }
                   val rgbaBuffer = ByteBuffer.allocateDirect(expected * 4 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
                   var idx = 0
-                  for (i in 0 until expected) {
-                      rgbaBuffer.put(rawRgb[idx++].coerceIn(0f, 1f))
-                      rgbaBuffer.put(rawRgb[idx++].coerceIn(0f, 1f))
-                      rgbaBuffer.put(rawRgb[idx++].coerceIn(0f, 1f))
-                      rgbaBuffer.put(1.0f)
-                  }
+                  for (i in 0 until expected) { rgbaBuffer.put(rawRgb[idx++].coerceIn(0f, 1f)); rgbaBuffer.put(rawRgb[idx++].coerceIn(0f, 1f)); rgbaBuffer.put(rawRgb[idx++].coerceIn(0f, 1f)); rgbaBuffer.put(1.0f) }
                   rgbaBuffer.position(0)
                   return ParsedCubeLut(CubeLutInfo(fileName, title, fileName, size, filePath), domainMin, domainMax, rgbaBuffer)
               }
@@ -396,66 +332,36 @@ jobs:
 
           class LutRepository(private val context: Context) {
               private val lutsDir: File by lazy { File(context.filesDir, "luts").apply { if (!exists()) mkdirs() } }
-
               suspend fun listAllLuts(): List<CubeLutInfo> = withContext(Dispatchers.IO) {
-                  val files = lutsDir.listFiles { f -> f.isFile && f.extension.equals("cube", true) } ?: return@withContext emptyList()
-                  files.sortedBy { it.lastModified() }.mapNotNull { runCatching { CubeLutParser.parseMetadataOnly(it) }.getOrNull() }
+                  lutsDir.listFiles { f -> f.isFile && f.extension.equals("cube", true) }?.sortedBy { it.lastModified() }?.mapNotNull { runCatching { CubeLutParser.parseMetadataOnly(it) }.getOrNull() } ?: emptyList()
               }
-
               suspend fun importCubeFile(uri: Uri): Result<CubeLutInfo> = withContext(Dispatchers.IO) {
                   runCatching {
-                      val rawName = resolveDisplayName(uri) ?: "lut_${System.currentTimeMillis()}.cube"
-                      val sanitized = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                      val targetName = if (sanitized.endsWith(".cube", true)) sanitized else "$sanitized.cube"
-                      var dest = File(lutsDir, targetName)
-                      var count = 1
+                      val rawName = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)) else null } ?: "lut_${System.currentTimeMillis()}.cube"
+                      val targetName = if (rawName.endsWith(".cube", true)) rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_") else "${rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")}.cube"
+                      var dest = File(lutsDir, targetName); var count = 1
                       while (dest.exists()) { dest = File(lutsDir, "${targetName.substringBeforeLast('.')}_$count.cube"); count++ }
                       context.contentResolver.openInputStream(uri)?.use { input -> FileOutputStream(dest).use { out -> input.copyTo(out) } } ?: error("Không đọc được file")
-                      try { CubeLutParser.parseMetadataOnly(dest) } catch (e: Exception) { dest.delete(); throw e }
+                      CubeLutParser.parseMetadataOnly(dest)
                   }
               }
-
               suspend fun loadParsedLut(info: CubeLutInfo): ParsedCubeLut = withContext(Dispatchers.IO) { CubeLutParser.parseFull(File(info.filePath)) }
               suspend fun deleteLut(info: CubeLutInfo): Boolean = withContext(Dispatchers.IO) { File(info.filePath).delete() }
-
-              private fun resolveDisplayName(uri: Uri): String? {
-                  context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                      if (c.moveToFirst()) { val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (idx >= 0) return c.getString(idx) }
-                  }
-                  return uri.lastPathSegment
-              }
           }
 
           private object Shaders {
               const val VERTEX_SHADER = """#version 300 es
-          layout(location = 0) in vec4 aPosition;
-          layout(location = 1) in vec4 aTexCoord;
-          uniform mat4 uMvpMatrix;
-          uniform mat4 uTexMatrix;
-          out vec2 vTexCoord;
-          void main() {
-              gl_Position = uMvpMatrix * aPosition;
-              vTexCoord = (uTexMatrix * aTexCoord).xy;
-          }
-          """
+          layout(location = 0) in vec4 aPosition; layout(location = 1) in vec4 aTexCoord;
+          uniform mat4 uMvpMatrix; uniform mat4 uTexMatrix; out vec2 vTexCoord;
+          void main() { gl_Position = uMvpMatrix * aPosition; vTexCoord = (uTexMatrix * aTexCoord).xy; }"""
               const val CAMERA_FRAGMENT_SHADER = """#version 300 es
           #extension GL_OES_EGL_image_external_essl3 : require
-          precision highp float;
-          in vec2 vTexCoord;
-          uniform samplerExternalOES uCameraTex;
-          uniform highp sampler3D uLutTex;
-          uniform int uHasLut;
-          uniform float uLutIntensity;
-          uniform float uLutSize;
-          uniform vec3 uDomainMin;
-          uniform vec3 uDomainMax;
-          uniform int uIsDisplayPass;
-          uniform int uShowZebra;
-          uniform float uZebraThreshold;
-          uniform float uTime;
-          uniform int uShowFocusPeaking;
-          uniform vec3 uPeakingColor;
-          uniform vec2 uTexelSize;
+          precision highp float; in vec2 vTexCoord;
+          uniform samplerExternalOES uCameraTex; uniform highp sampler3D uLutTex;
+          uniform int uHasLut; uniform float uLutIntensity; uniform float uLutSize;
+          uniform vec3 uDomainMin, uDomainMax; uniform int uIsDisplayPass;
+          uniform int uShowZebra; uniform float uZebraThreshold; uniform float uTime;
+          uniform int uShowFocusPeaking; uniform vec3 uPeakingColor; uniform vec2 uTexelSize;
           out vec4 fragColor;
           float calcLuma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
           vec3 apply3DLut(vec3 rgb) {
@@ -487,22 +393,14 @@ jobs:
                   }
               }
               fragColor = vec4(outColor, 1.0);
-          }
-          """
+          }"""
               const val PHOTO_LUT_FRAGMENT_SHADER = """#version 300 es
-          precision highp float;
-          in vec2 vTexCoord;
-          uniform sampler2D uPhotoTex;
-          uniform highp sampler3D uLutTex;
-          uniform int uHasLut;
-          uniform float uLutIntensity;
-          uniform float uLutSize;
-          uniform vec3 uDomainMin;
-          uniform vec3 uDomainMax;
-          out vec4 fragColor;
+          precision highp float; in vec2 vTexCoord;
+          uniform sampler2D uPhotoTex; uniform highp sampler3D uLutTex;
+          uniform int uHasLut; uniform float uLutIntensity; uniform float uLutSize;
+          uniform vec3 uDomainMin, uDomainMax; out vec4 fragColor;
           void main() {
-              vec3 src = texture(uPhotoTex, vTexCoord).rgb;
-              vec3 outColor = src;
+              vec3 src = texture(uPhotoTex, vTexCoord).rgb; vec3 outColor = src;
               if (uHasLut == 1 && uLutIntensity > 0.001) {
                   vec3 denom = max(uDomainMax - uDomainMin, vec3(0.0001));
                   vec3 norm = clamp((src - uDomainMin) / denom, 0.0, 1.0);
@@ -510,8 +408,7 @@ jobs:
                   outColor = mix(src, texture(uLutTex, lutCoord).rgb, clamp(uLutIntensity, 0.0, 1.0));
               }
               fragColor = vec4(outColor, 1.0);
-          }
-          """
+          }"""
           }
 
           class CameraGlEngine(
@@ -519,131 +416,85 @@ jobs:
               private val onHistogramUpdated: (RgbHistogram) -> Unit,
               private val onRecordingFrameEncoded: (Long) -> Unit
           ) {
-              private var glThread: HandlerThread? = null
-              private var glHandler: Handler? = null
-              private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
-              private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
-              private var eglConfig: EGLConfig? = null
-              private var pbufferSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-              private var previewEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-              private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
-
-              private var previewWidth = 1920; private var previewHeight = 1080
-              private var videoWidth = 1920; private var videoHeight = 1080
+              private var glThread: HandlerThread? = null; private var glHandler: Handler? = null
+              private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY; private var eglContext: EGLContext = EGL14.EGL_NO_CONTEXT
+              private var eglConfig: EGLConfig? = null; private var pbufferSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+              private var previewEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE; private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
+              private var previewWidth = 1920; private var previewHeight = 1080; private var videoWidth = 1920; private var videoHeight = 1080
               private var cameraWidth = 1920; private var cameraHeight = 1080
-              private var cameraProgram = 0; private var photoProgram = 0; private var cameraTexId = 0
-              private var surfaceTexture: SurfaceTexture? = null
-
-              private lateinit var vertexBuffer: FloatBuffer
-              private lateinit var texBuffer: FloatBuffer
-              private lateinit var photoTexBuffer: FloatBuffer
-              private val stMatrix = FloatArray(16)
-              private val mvpMatrix = FloatArray(16)
-              private val identityMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
-
+              private var cameraProgram = 0; private var photoProgram = 0; private var cameraTexId = 0; private var surfaceTexture: SurfaceTexture? = null
+              private lateinit var vertexBuffer: FloatBuffer; private lateinit var texBuffer: FloatBuffer; private lateinit var photoTexBuffer: FloatBuffer
+              private val stMatrix = FloatArray(16); private val mvpMatrix = FloatArray(16); private val identityMatrix = FloatArray(16).apply { Matrix.setIdentityM(this, 0) }
               private data class CachedGpuLut(val texId: Int, val size: Float, val domainMin: FloatArray, val domainMax: FloatArray)
               private val lutCache = ConcurrentHashMap<String, CachedGpuLut>()
-              @Volatile private var activeLutId: String? = null
-              @Volatile private var renderConfig = RenderConfig()
-
-              private var histFbo = 0; private var histTex = 0
-              private val histW = 64; private val histH = 36
+              @Volatile private var activeLutId: String? = null; @Volatile private var renderConfig = RenderConfig()
+              private var histFbo = 0; private var histTex = 0; private val histW = 64; private val histH = 36
               private val histPixelBuf = ByteBuffer.allocateDirect(histW * histH * 4).order(ByteOrder.nativeOrder())
-              private var frameCounter = 0L
-              private val startTimeNs = System.nanoTime()
-              private val isReleased = AtomicBoolean(false)
+              private var frameCounter = 0L; private val startTimeNs = System.nanoTime(); private val isReleased = AtomicBoolean(false)
               @Volatile private var isRecordingActive = false
 
               fun start() {
-                  if (glThread != null) return
-                  isReleased.set(false)
-                  glThread = HandlerThread("CineColorGL").apply { start() }
-                  glHandler = Handler(glThread!!.looper)
+                  if (glThread != null) return; isReleased.set(false)
+                  glThread = HandlerThread("CineColorGL").apply { start() }; glHandler = Handler(glThread!!.looper)
                   glHandler?.post {
-                      initEgl()
-                      cameraProgram = linkProgram(Shaders.VERTEX_SHADER, Shaders.CAMERA_FRAGMENT_SHADER)
+                      initEgl(); cameraProgram = linkProgram(Shaders.VERTEX_SHADER, Shaders.CAMERA_FRAGMENT_SHADER)
                       photoProgram = linkProgram(Shaders.VERTEX_SHADER, Shaders.PHOTO_LUT_FRAGMENT_SHADER)
-                      initQuadBuffers(); initCameraTexture(); initHistogramFbo()
-                      surfaceTexture?.let(onSurfaceTextureReady)
+                      initQuadBuffers(); initCameraTexture(); initHistogramFbo(); surfaceTexture?.let(onSurfaceTextureReady)
                   }
               }
 
               fun attachPreviewSurface(surface: Surface, width: Int, height: Int) {
                   glHandler?.post {
-                      if (isReleased.get()) return@post
-                      previewWidth = max(1, width); previewHeight = max(1, height)
+                      if (isReleased.get()) return@post; previewWidth = max(1, width); previewHeight = max(1, height)
                       if (previewEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, previewEglSurface)
-                      previewEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, intArrayOf(EGL14.EGL_NONE), 0)
-                      makeCurrent(previewEglSurface)
+                      previewEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, intArrayOf(EGL14.EGL_NONE), 0); makeCurrent(previewEglSurface)
                   }
               }
 
               fun detachPreviewSurface() {
-                  val latch = CountDownLatch(1)
-                  glHandler?.post {
-                      if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
-                          makeCurrent(pbufferSurface); EGL14.eglDestroySurface(eglDisplay, previewEglSurface); previewEglSurface = EGL14.EGL_NO_SURFACE
-                      }
+                  val latch = CountDownLatch(1); glHandler?.post {
+                      if (previewEglSurface != EGL14.EGL_NO_SURFACE) { makeCurrent(pbufferSurface); EGL14.eglDestroySurface(eglDisplay, previewEglSurface); previewEglSurface = EGL14.EGL_NO_SURFACE }
                       latch.countDown()
-                  }
-                  latch.await(500, TimeUnit.MILLISECONDS)
+                  }; latch.await(500, TimeUnit.MILLISECONDS)
               }
 
               fun attachEncoderSurface(surface: Surface, width: Int, height: Int) {
                   glHandler?.post {
-                      if (isReleased.get()) return@post
-                      videoWidth = width; videoHeight = height
+                      if (isReleased.get()) return@post; videoWidth = width; videoHeight = height
                       if (encoderEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
-                      encoderEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, intArrayOf(EGL14.EGL_NONE), 0)
-                      isRecordingActive = true
+                      encoderEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, intArrayOf(EGL14.EGL_NONE), 0); isRecordingActive = true
                   }
               }
 
               fun detachEncoderSurface() {
-                  val latch = CountDownLatch(1)
-                  glHandler?.post {
+                  val latch = CountDownLatch(1); glHandler?.post {
                       isRecordingActive = false
-                      if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
-                          makeCurrent(if (previewEglSurface != EGL14.EGL_NO_SURFACE) previewEglSurface else pbufferSurface)
-                          EGL14.eglDestroySurface(eglDisplay, encoderEglSurface); encoderEglSurface = EGL14.EGL_NO_SURFACE
-                      }
+                      if (encoderEglSurface != EGL14.EGL_NO_SURFACE) { makeCurrent(if (previewEglSurface != EGL14.EGL_NO_SURFACE) previewEglSurface else pbufferSurface); EGL14.eglDestroySurface(eglDisplay, encoderEglSurface); encoderEglSurface = EGL14.EGL_NO_SURFACE }
                       latch.countDown()
-                  }
-                  latch.await(1000, TimeUnit.MILLISECONDS)
+                  }; latch.await(1000, TimeUnit.MILLISECONDS)
               }
 
-              fun updateCameraBufferSize(width: Int, height: Int) {
-                  cameraWidth = max(1, width); cameraHeight = max(1, height)
-                  glHandler?.post { surfaceTexture?.setDefaultBufferSize(cameraWidth, cameraHeight) }
-              }
-
+              fun updateCameraBufferSize(width: Int, height: Int) { cameraWidth = max(1, width); cameraHeight = max(1, height); glHandler?.post { surfaceTexture?.setDefaultBufferSize(cameraWidth, cameraHeight) } }
               fun updateRenderConfig(config: RenderConfig) { renderConfig = config }
               fun setActiveCachedLutId(lutId: String?) { activeLutId = lutId }
               fun isLutCached(lutId: String): Boolean = lutCache.containsKey(lutId)
-
               fun cacheAndSelectLut(lut: ParsedCubeLut?) {
                   glHandler?.post {
                       if (isReleased.get()) return@post
                       if (lut == null) { activeLutId = null; return@post }
-                      if (!lutCache.containsKey(lut.info.id)) {
-                          makeCurrent(pbufferSurface)
-                          lutCache[lut.info.id] = CachedGpuLut(uploadLut3DTexture(lut), lut.info.size.toFloat(), lut.domainMin, lut.domainMax)
-                      }
+                      if (!lutCache.containsKey(lut.info.id)) { makeCurrent(pbufferSurface); lutCache[lut.info.id] = CachedGpuLut(uploadLut3DTexture(lut), lut.info.size.toFloat(), lut.domainMin, lut.domainMax) }
                       activeLutId = lut.info.id
                   }
               }
 
               fun bakeLutOntoBitmapSync(source: Bitmap): Bitmap {
                   if (activeLutId == null || !renderConfig.bakeLut || renderConfig.lutIntensity <= 0.001f) return source
-                  var result = source
-                  val latch = CountDownLatch(1)
+                  var result = source; val latch = CountDownLatch(1)
                   glHandler?.post {
                       try {
-                          if (isReleased.get()) return@post
-                          makeCurrent(pbufferSurface)
+                          if (isReleased.get()) return@post; makeCurrent(pbufferSurface)
                           val maxTexArr = IntArray(1); GLES30.glGetIntegerv(GLES30.GL_MAX_TEXTURE_SIZE, maxTexArr, 0)
-                          val maxTex = maxTexArr[0].coerceAtLeast(4096)
-                          var workBmp = source
+                          val maxTex = maxTexArr[0].coerceAtLeast(4096); var workBmp = source
                           if (source.width > maxTex || source.height > maxTex) {
                               val scale = minOf(maxTex.toFloat() / source.width, maxTex.toFloat() / source.height)
                               workBmp = Bitmap.createScaledBitmap(source, (source.width * scale).toInt(), (source.height * scale).toInt(), true)
@@ -659,189 +510,121 @@ jobs:
                           GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, w, h, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
                           GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fboArr[0])
                           GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, outTexArr[0], 0)
-                          GLES30.glViewport(0, 0, w, h)
-                          GLES30.glUseProgram(photoProgram)
+                          GLES30.glViewport(0, 0, w, h); GLES30.glUseProgram(photoProgram)
                           GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(photoProgram, "uMvpMatrix"), 1, false, identityMatrix, 0)
                           GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(photoProgram, "uTexMatrix"), 1, false, identityMatrix, 0)
-                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                          GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inTexArr[0])
+                          GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, inTexArr[0])
                           GLES30.glUniform1i(GLES30.glGetUniformLocation(photoProgram, "uPhotoTex"), 0)
-                          bindLutUniforms(photoProgram, activeLutId?.let { lutCache[it] }, true)
-                          drawQuad(photoTexBuffer)
+                          bindLutUniforms(photoProgram, activeLutId?.let { lutCache[it] }, true); drawQuad(photoTexBuffer)
                           val outBuf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
                           GLES30.glReadPixels(0, 0, w, h, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, outBuf); outBuf.position(0)
                           result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(outBuf) }
                           if (workBmp !== source) workBmp.recycle()
-                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                          GLES30.glDeleteFramebuffers(1, fboArr, 0); GLES30.glDeleteTextures(1, outTexArr, 0); GLES30.glDeleteTextures(1, inTexArr, 0)
+                          GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glDeleteFramebuffers(1, fboArr, 0); GLES30.glDeleteTextures(1, outTexArr, 0); GLES30.glDeleteTextures(1, inTexArr, 0)
                       } finally { latch.countDown() }
-                  }
-                  latch.await(5, TimeUnit.SECONDS)
-                  return result
+                  }; latch.await(5, TimeUnit.SECONDS); return result
               }
 
               fun release() {
-                  if (!isReleased.compareAndSet(false, true)) return
-                  val latch = CountDownLatch(1)
-                  glHandler?.post {
+                  if (!isReleased.compareAndSet(false, true)) return; val latch = CountDownLatch(1); glHandler?.post {
                       surfaceTexture?.setOnFrameAvailableListener(null); surfaceTexture?.release(); surfaceTexture = null
                       lutCache.values.forEach { GLES30.glDeleteTextures(1, intArrayOf(it.texId), 0) }; lutCache.clear()
                       if (cameraTexId != 0) GLES30.glDeleteTextures(1, intArrayOf(cameraTexId), 0)
-                      if (histTex != 0) GLES30.glDeleteTextures(1, intArrayOf(histTex), 0)
-                      if (histFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(histFbo), 0)
-                      if (cameraProgram != 0) GLES30.glDeleteProgram(cameraProgram)
-                      if (photoProgram != 0) GLES30.glDeleteProgram(photoProgram)
+                      if (histTex != 0) GLES30.glDeleteTextures(1, intArrayOf(histTex), 0); if (histFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(histFbo), 0)
+                      if (cameraProgram != 0) GLES30.glDeleteProgram(cameraProgram); if (photoProgram != 0) GLES30.glDeleteProgram(photoProgram)
                       if (previewEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, previewEglSurface)
                       if (encoderEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
                       if (pbufferSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, pbufferSurface)
                       if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
-                      if (eglDisplay != EGL14.EGL_NO_DISPLAY) EGL14.eglTerminate(eglDisplay)
-                      latch.countDown()
-                  }
-                  latch.await(1, TimeUnit.SECONDS); glThread?.quitSafely(); glThread = null; glHandler = null
+                      if (eglDisplay != EGL14.EGL_NO_DISPLAY) EGL14.eglTerminate(eglDisplay); latch.countDown()
+                  }; latch.await(1, TimeUnit.SECONDS); glThread?.quitSafely(); glThread = null; glHandler = null
               }
 
               private fun initEgl() {
-                  eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-                  EGL14.eglInitialize(eglDisplay, IntArray(2), 0, IntArray(2), 1)
+                  eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY); EGL14.eglInitialize(eglDisplay, IntArray(2), 0, IntArray(2), 1)
                   val cfgs = arrayOfNulls<EGLConfig>(1)
-                  EGL14.eglChooseConfig(eglDisplay, intArrayOf(
-                      EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-                      EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR, EGL14.EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE
-                  ), 0, cfgs, 0, 1, IntArray(1), 0)
-                  eglConfig = cfgs[0]
-                  eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
-                  pbufferSurface = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
-                  makeCurrent(pbufferSurface)
+                  EGL14.eglChooseConfig(eglDisplay, intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR, EGL14.EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE), 0, cfgs, 0, 1, IntArray(1), 0)
+                  eglConfig = cfgs[0]; eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+                  pbufferSurface = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0); makeCurrent(pbufferSurface)
               }
 
               private fun initQuadBuffers() {
                   fun buf(a: FloatArray) = ByteBuffer.allocateDirect(a.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(a); position(0) }
-                  vertexBuffer = buf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))
-                  texBuffer = buf(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f))
-                  photoTexBuffer = buf(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
+                  vertexBuffer = buf(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); texBuffer = buf(floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f)); photoTexBuffer = buf(floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f))
               }
 
               private fun initCameraTexture() {
                   val tex = IntArray(1); GLES30.glGenTextures(1, tex, 0); cameraTexId = tex[0]
                   GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
-                  GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-                  GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-                  GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-                  GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-                  surfaceTexture = SurfaceTexture(cameraTexId).apply {
-                      setDefaultBufferSize(cameraWidth, cameraHeight)
-                      setOnFrameAvailableListener({ st -> if (!isReleased.get()) drawFrame(st) }, glHandler)
-                  }
+                  GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR); GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                  GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE); GLES30.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+                  surfaceTexture = SurfaceTexture(cameraTexId).apply { setDefaultBufferSize(cameraWidth, cameraHeight); setOnFrameAvailableListener({ st -> if (!isReleased.get()) drawFrame(st) }, glHandler) }
               }
 
               private fun initHistogramFbo() {
-                  val fbo = IntArray(1); val tex = IntArray(1)
-                  GLES30.glGenFramebuffers(1, fbo, 0); GLES30.glGenTextures(1, tex, 0)
-                  histFbo = fbo[0]; histTex = tex[0]
-                  GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, histTex)
-                  GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, histW, histH, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
-                  GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, histFbo)
-                  GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, histTex, 0)
-                  GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
+                  val fbo = IntArray(1); val tex = IntArray(1); GLES30.glGenFramebuffers(1, fbo, 0); GLES30.glGenTextures(1, tex, 0); histFbo = fbo[0]; histTex = tex[0]
+                  GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, histTex); GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_RGBA8, histW, histH, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, null)
+                  GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, histFbo); GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, histTex, 0); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
               }
 
               private fun drawFrame(st: SurfaceTexture) {
-                  if (previewEglSurface == EGL14.EGL_NO_SURFACE && encoderEglSurface == EGL14.EGL_NO_SURFACE) {
-                      makeCurrent(pbufferSurface); st.updateTexImage(); return
-                  }
-                  makeCurrent(if (previewEglSurface != EGL14.EGL_NO_SURFACE) previewEglSurface else pbufferSurface)
-                  st.updateTexImage(); st.getTransformMatrix(stMatrix)
-                  val cfg = renderConfig; val cachedLut = activeLutId?.let { lutCache[it] }
-                  val elapsedSec = ((System.nanoTime() - startTimeNs) / 1_000_000_000.0).toFloat()
-
+                  if (previewEglSurface == EGL14.EGL_NO_SURFACE && encoderEglSurface == EGL14.EGL_NO_SURFACE) { makeCurrent(pbufferSurface); st.updateTexImage(); return }
+                  makeCurrent(if (previewEglSurface != EGL14.EGL_NO_SURFACE) previewEglSurface else pbufferSurface); st.updateTexImage(); st.getTransformMatrix(stMatrix)
+                  val cfg = renderConfig; val cachedLut = activeLutId?.let { lutCache[it] }; val elapsedSec = ((System.nanoTime() - startTimeNs) / 1_000_000_000.0).toFloat()
                   if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
                       GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glViewport(0, 0, previewWidth, previewHeight)
                       computeAspectMatrix(cameraWidth, cameraHeight, previewWidth, previewHeight, true, mvpMatrix)
-                      renderCameraPass(mvpMatrix, cfg.displayLut, cachedLut, true, cfg, elapsedSec, previewWidth, previewHeight)
-                      EGL14.eglSwapBuffers(eglDisplay, previewEglSurface)
+                      renderCameraPass(mvpMatrix, cfg.displayLut, cachedLut, true, cfg, elapsedSec, previewWidth, previewHeight); EGL14.eglSwapBuffers(eglDisplay, previewEglSurface)
                   }
                   if (isRecordingActive && encoderEglSurface != EGL14.EGL_NO_SURFACE) {
                       makeCurrent(encoderEglSurface); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glViewport(0, 0, videoWidth, videoHeight)
                       computeAspectMatrix(cameraWidth, cameraHeight, videoWidth, videoHeight, false, mvpMatrix)
                       renderCameraPass(mvpMatrix, cfg.bakeLut, cachedLut, false, cfg, elapsedSec, videoWidth, videoHeight)
-                      EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, st.timestamp)
-                      EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface)
-                      onRecordingFrameEncoded(st.timestamp)
+                      EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, st.timestamp); EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface); onRecordingFrameEncoded(st.timestamp)
                   }
                   frameCounter++
                   if (frameCounter % 3L == 0L) {
                       makeCurrent(pbufferSurface); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, histFbo); GLES30.glViewport(0, 0, histW, histH)
                       renderCameraPass(identityMatrix, cfg.displayLut, cachedLut, false, cfg, elapsedSec, histW, histH)
-                      histPixelBuf.position(0)
-                      GLES30.glReadPixels(0, 0, histW, histH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, histPixelBuf)
-                      GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
-                      computeHistogram()
+                      histPixelBuf.position(0); GLES30.glReadPixels(0, 0, histW, histH, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, histPixelBuf); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); computeHistogram()
                   }
               }
 
               private fun renderCameraPass(mvp: FloatArray, applyLut: Boolean, lut: CachedGpuLut?, isDisplayPass: Boolean, cfg: RenderConfig, timeSec: Float, viewW: Int, viewH: Int) {
-                  GLES30.glClearColor(0f, 0f, 0f, 1f); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
-                  GLES30.glUseProgram(cameraProgram)
-                  GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(cameraProgram, "uMvpMatrix"), 1, false, mvp, 0)
-                  GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(cameraProgram, "uTexMatrix"), 1, false, stMatrix, 0)
-                  GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-                  GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId)
-                  GLES30.glUniform1i(GLES30.glGetUniformLocation(cameraProgram, "uCameraTex"), 0)
-                  bindLutUniforms(cameraProgram, lut, applyLut)
-                  GLES30.glUniform1i(GLES30.glGetUniformLocation(cameraProgram, "uIsDisplayPass"), if (isDisplayPass) 1 else 0)
-                  GLES30.glUniform1i(GLES30.glGetUniformLocation(cameraProgram, "uShowZebra"), if (cfg.showZebra) 1 else 0)
-                  GLES30.glUniform1f(GLES30.glGetUniformLocation(cameraProgram, "uZebraThreshold"), cfg.zebraThreshold)
-                  GLES30.glUniform1f(GLES30.glGetUniformLocation(cameraProgram, "uTime"), timeSec)
-                  GLES30.glUniform1i(GLES30.glGetUniformLocation(cameraProgram, "uShowFocusPeaking"), if (cfg.showFocusPeaking) 1 else 0)
-                  GLES30.glUniform3fv(GLES30.glGetUniformLocation(cameraProgram, "uPeakingColor"), 1, cfg.peakingColor, 0)
-                  GLES30.glUniform2f(GLES30.glGetUniformLocation(cameraProgram, "uTexelSize"), 1f / viewW, 1f / viewH)
-                  drawQuad(texBuffer)
+                  GLES30.glClearColor(0f, 0f, 0f, 1f); GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT); GLES30.glUseProgram(cameraProgram)
+                  GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(cameraProgram, "uMvpMatrix"), 1, false, mvp, 0); GLES30.glUniformMatrix4fv(GLES30.glGetUniformLocation(cameraProgram, "uTexMatrix"), 1, false, stMatrix, 0)
+                  GLES30.glActiveTexture(GLES30.GL_TEXTURE0); GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cameraTexId); GLES30.glUniform1i(GLES30.glGetUniformLocation(cameraProgram, "uCameraTex"), 0)
+                  bindLutUniforms(cameraProgram, lut, applyLut); GLES30.glUniform1i(GLES30.glGetUniformLocation(cameraProgram, "uIsDisplayPass"), if (isDisplayPass) 1 else 0)
+                  GLES30.glUniform1i(GLES30.glGetUniformLocation(cameraProgram, "uShowZebra"), if (cfg.showZebra) 1 else 0); GLES30.glUniform1f(GLES30.glGetUniformLocation(cameraProgram, "uZebraThreshold"), cfg.zebraThreshold)
+                  GLES30.glUniform1f(GLES30.glGetUniformLocation(cameraProgram, "uTime"), timeSec); GLES30.glUniform1i(GLES30.glGetUniformLocation(cameraProgram, "uShowFocusPeaking"), if (cfg.showFocusPeaking) 1 else 0)
+                  GLES30.glUniform3fv(GLES30.glGetUniformLocation(cameraProgram, "uPeakingColor"), 1, cfg.peakingColor, 0); GLES30.glUniform2f(GLES30.glGetUniformLocation(cameraProgram, "uTexelSize"), 1f / viewW, 1f / viewH); drawQuad(texBuffer)
               }
 
               private fun bindLutUniforms(program: Int, lut: CachedGpuLut?, applyLut: Boolean) {
                   if (applyLut && lut != null) {
-                      GLES30.glActiveTexture(GLES30.GL_TEXTURE1); GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lut.texId)
-                      GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLutTex"), 1)
-                      GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uHasLut"), 1)
-                      GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutIntensity"), renderConfig.lutIntensity)
-                      GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutSize"), lut.size)
-                      GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uDomainMin"), 1, lut.domainMin, 0)
+                      GLES30.glActiveTexture(GLES30.GL_TEXTURE1); GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lut.texId); GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLutTex"), 1)
+                      GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uHasLut"), 1); GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutIntensity"), renderConfig.lutIntensity)
+                      GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutSize"), lut.size); GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uDomainMin"), 1, lut.domainMin, 0)
                       GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uDomainMax"), 1, lut.domainMax, 0)
-                  } else {
-                      GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uHasLut"), 0)
-                      GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutIntensity"), 0f)
-                  }
+                  } else { GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uHasLut"), 0); GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutIntensity"), 0f) }
               }
 
               private fun uploadLut3DTexture(lut: ParsedCubeLut): Int {
-                  val tex = IntArray(1); GLES30.glGenTextures(1, tex, 0); val n = lut.info.size
-                  GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, tex[0])
-                  GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
-                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
-                  lut.rgbaBuffer.position(0)
-                  GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA16F, n, n, n, 0, GLES30.GL_RGBA, GLES30.GL_FLOAT, lut.rgbaBuffer)
+                  val tex = IntArray(1); GLES30.glGenTextures(1, tex, 0); val n = lut.info.size; GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, tex[0]); GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 4)
+                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR); GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE); GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE); GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
+                  lut.rgbaBuffer.position(0); GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA16F, n, n, n, 0, GLES30.GL_RGBA, GLES30.GL_FLOAT, lut.rgbaBuffer)
                   if (GLES30.glGetError() != GLES30.GL_NO_ERROR) {
-                      lut.rgbaBuffer.position(0)
-                      val byteBuf = ByteBuffer.allocateDirect(n * n * n * 4).order(ByteOrder.nativeOrder())
+                      lut.rgbaBuffer.position(0); val byteBuf = ByteBuffer.allocateDirect(n * n * n * 4).order(ByteOrder.nativeOrder())
                       while (lut.rgbaBuffer.hasRemaining()) byteBuf.put((lut.rgbaBuffer.get() * 255f).toInt().coerceIn(0, 255).toByte())
-                      byteBuf.position(0)
-                      GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA8, n, n, n, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, byteBuf)
+                      byteBuf.position(0); GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA8, n, n, n, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, byteBuf)
                   }
                   return tex[0]
               }
 
               private fun computeHistogram() {
-                  val rB = IntArray(32); val gB = IntArray(32); val bB = IntArray(32)
-                  histPixelBuf.position(0)
-                  for (i in 0 until histW * histH) {
-                      val r = histPixelBuf.get().toInt() and 0xFF; val g = histPixelBuf.get().toInt() and 0xFF; val b = histPixelBuf.get().toInt() and 0xFF; histPixelBuf.get()
-                      rB[r shr 3]++; gB[g shr 3]++; bB[b shr 3]++
-                  }
+                  val rB = IntArray(32); val gB = IntArray(32); val bB = IntArray(32); histPixelBuf.position(0)
+                  for (i in 0 until histW * histH) { val r = histPixelBuf.get().toInt() and 0xFF; val g = histPixelBuf.get().toInt() and 0xFF; val b = histPixelBuf.get().toInt() and 0xFF; histPixelBuf.get(); rB[r shr 3]++; gB[g shr 3]++; bB[b shr 3]++ }
                   val m = max(1, maxOf(rB.max(), gB.max(), bB.max())).toFloat()
                   onHistogramUpdated(RgbHistogram(FloatArray(32) { (rB[it] / m).coerceIn(0f, 1f) }, FloatArray(32) { (gB[it] / m).coerceIn(0f, 1f) }, FloatArray(32) { (bB[it] / m).coerceIn(0f, 1f) }))
               }
@@ -849,21 +632,15 @@ jobs:
               private fun drawQuad(tBuffer: FloatBuffer) {
                   GLES30.glEnableVertexAttribArray(0); GLES30.glVertexAttribPointer(0, 2, GLES30.GL_FLOAT, false, 0, vertexBuffer)
                   GLES30.glEnableVertexAttribArray(1); GLES30.glVertexAttribPointer(1, 2, GLES30.GL_FLOAT, false, 0, tBuffer)
-                  GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-                  GLES30.glDisableVertexAttribArray(0); GLES30.glDisableVertexAttribArray(1)
+                  GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4); GLES30.glDisableVertexAttribArray(0); GLES30.glDisableVertexAttribArray(1)
               }
 
               private fun computeAspectMatrix(srcW: Int, srcH: Int, dstW: Int, dstH: Int, fit: Boolean, out: FloatArray) {
-                  Matrix.setIdentityM(out, 0)
-                  val srcAspect = srcW.toFloat() / srcH.toFloat(); val dstAspect = dstW.toFloat() / dstH.toFloat()
-                  if ((srcAspect > dstAspect) == fit) Matrix.scaleM(out, 0, 1f, dstAspect / srcAspect, 1f)
-                  else Matrix.scaleM(out, 0, srcAspect / dstAspect, 1f, 1f)
+                  Matrix.setIdentityM(out, 0); val srcAspect = srcW.toFloat() / srcH.toFloat(); val dstAspect = dstW.toFloat() / dstH.toFloat()
+                  if ((srcAspect > dstAspect) == fit) Matrix.scaleM(out, 0, 1f, dstAspect / srcAspect, 1f) else Matrix.scaleM(out, 0, srcAspect / dstAspect, 1f, 1f)
               }
 
-              private fun makeCurrent(surface: EGLSurface) {
-                  if (eglDisplay != EGL14.EGL_NO_DISPLAY && surface != EGL14.EGL_NO_SURFACE) EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)
-              }
-
+              private fun makeCurrent(surface: EGLSurface) { if (eglDisplay != EGL14.EGL_NO_DISPLAY && surface != EGL14.EGL_NO_SURFACE) EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext) }
               private fun linkProgram(vertSrc: String, fragSrc: String): Int {
                   fun compile(type: Int, src: String) = GLES30.glCreateShader(type).also { GLES30.glShaderSource(it, src); GLES30.glCompileShader(it) }
                   val vs = compile(GLES30.GL_VERTEX_SHADER, vertSrc); val fs = compile(GLES30.GL_FRAGMENT_SHADER, fragSrc)
@@ -871,7 +648,7 @@ jobs:
               }
           }
 
-          data class VideoRecordingSpec(val width: Int, val height: Int, val fps: Int, val bitrateBps: Int, val preferHevc: Boolean = true, val prefer10Bit: Boolean = true)
+          data class VideoRecordingSpec(val width: Int, val height: Int, val fps: Int, val bitrateBps: Int, val preferHevc: Boolean = true, val orientationHint: Int = 0)
 
           class VideoRecorder(private val context: Context, private val onAudioLevelDb: (Float) -> Unit) {
               private var videoEncoder: MediaCodec? = null; private var audioEncoder: MediaCodec? = null
@@ -883,65 +660,44 @@ jobs:
 
               fun isHevc10BitSupported(): Boolean = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
                   info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true) } &&
-                      info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC).profileLevels.any {
-                          it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 || it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
-                      }
+                          info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC).profileLevels.any { it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 || it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10 }
               }
 
               @SuppressLint("MissingPermission")
               fun start(spec: VideoRecordingSpec): Surface {
                   val values = ContentValues().apply {
-                      put(MediaStore.Video.Media.DISPLAY_NAME, "CINE_${System.currentTimeMillis()}.mp4")
-                      put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                          put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CineColorReno"); put(MediaStore.Video.Media.IS_PENDING, 1)
-                      }
+                      put(MediaStore.Video.Media.DISPLAY_NAME, "CINE_${System.currentTimeMillis()}.mp4"); put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CineColorReno"); put(MediaStore.Video.Media.IS_PENDING, 1) }
                   }
-                  val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!
-                  outputUri = uri; pfd = context.contentResolver.openFileDescriptor(uri, "rw")!!
-                  mediaMuxer = MediaMuxer(pfd!!.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                  val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)!!; outputUri = uri; pfd = context.contentResolver.openFileDescriptor(uri, "rw")!!
+                  mediaMuxer = MediaMuxer(pfd!!.fileDescriptor, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4).apply { setOrientationHint(spec.orientationHint) }
 
                   val mime = if (spec.preferHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
                   val vFormat = MediaFormat.createVideoFormat(mime, spec.width, spec.height).apply {
-                      setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                      setInteger(MediaFormat.KEY_BIT_RATE, spec.bitrateBps); setInteger(MediaFormat.KEY_FRAME_RATE, spec.fps)
-                      setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                      setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface); setInteger(MediaFormat.KEY_BIT_RATE, spec.bitrateBps)
+                      setInteger(MediaFormat.KEY_FRAME_RATE, spec.fps); setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                       setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-                      if (spec.preferHevc && spec.prefer10Bit && isHevc10BitSupported()) {
-                          setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
-                      }
                   }
                   videoEncoder = MediaCodec.createEncoderByType(mime).apply { configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE) }
                   val inputSurface = videoEncoder!!.createInputSurface(); videoEncoder!!.start()
 
                   val minBuf = AudioRecord.getMinBufferSize(48000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT)
                   audioRecord = AudioRecord(MediaRecorder.AudioSource.CAMCORDER, 48000, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
-                  val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 48000, 2).apply {
-                      setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-                      setInteger(MediaFormat.KEY_BIT_RATE, 192_000); setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, minBuf * 2)
-                  }
-                  audioEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
-                      configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); start()
-                  }
+                  val aFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, 48000, 2).apply { setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC); setInteger(MediaFormat.KEY_BIT_RATE, 192_000); setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, minBuf * 2) }
+                  audioEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply { configure(aFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); start() }
 
                   videoTrackIndex = -1; audioTrackIndex = -1; muxerStarted = false; isRecording.set(true)
-                  videoDrainThread = Thread({ drainVideo() }, "VideoDrain").apply { start() }
-                  audioThread = Thread({ captureAndDrainAudio() }, "AudioLoop").apply { start() }
+                  videoDrainThread = Thread({ drainVideo() }, "VideoDrain").apply { start() }; audioThread = Thread({ captureAndDrainAudio() }, "AudioLoop").apply { start() }
                   return inputSurface
               }
 
               fun stop(): Uri? {
-                  if (!isRecording.compareAndSet(true, false)) return null
-                  runCatching { videoEncoder?.signalEndOfInputStream() }
+                  if (!isRecording.compareAndSet(true, false)) return null; runCatching { videoEncoder?.signalEndOfInputStream() }
                   runCatching { videoDrainThread?.join(2500) }; runCatching { audioThread?.join(2500) }
                   synchronized(muxerLock) { if (muxerStarted) runCatching { mediaMuxer?.stop() }; runCatching { mediaMuxer?.release() }; mediaMuxer = null }
-                  runCatching { videoEncoder?.stop(); videoEncoder?.release() }; videoEncoder = null
-                  runCatching { audioRecord?.stop(); audioRecord?.release() }; audioRecord = null
-                  runCatching { audioEncoder?.stop(); audioEncoder?.release() }; audioEncoder = null
-                  runCatching { pfd?.close() }; pfd = null
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                      outputUri?.let { context.contentResolver.update(it, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) }
-                  }
+                  runCatching { videoEncoder?.stop(); videoEncoder?.release() }; videoEncoder = null; runCatching { audioRecord?.stop(); audioRecord?.release() }; audioRecord = null
+                  runCatching { audioEncoder?.stop(); audioEncoder?.release() }; audioEncoder = null; runCatching { pfd?.close() }; pfd = null
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) { outputUri?.let { context.contentResolver.update(it, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) } }
                   return outputUri
               }
 
@@ -949,26 +705,21 @@ jobs:
                   val enc = videoEncoder ?: return; val info = MediaCodec.BufferInfo()
                   while (true) {
                       val idx = enc.dequeueOutputBuffer(info, 10_000)
-                      if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                          synchronized(muxerLock) {
-                              videoTrackIndex = mediaMuxer!!.addTrack(enc.outputFormat)
-                              if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) { mediaMuxer?.start(); muxerStarted = true; muxerLock.notifyAll() }
-                          }
-                      } else if (idx >= 0) {
+                      if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { synchronized(muxerLock) { videoTrackIndex = mediaMuxer!!.addTrack(enc.outputFormat); if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) { mediaMuxer?.start(); muxerStarted = true; muxerLock.notifyAll() } } }
+                      else if (idx >= 0) {
                           val buf = enc.getOutputBuffer(idx)
                           if (buf != null && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
                               waitMuxer()
                               if (muxerStarted) { buf.position(info.offset); buf.limit(info.offset + info.size); synchronized(muxerLock) { mediaMuxer?.writeSampleData(videoTrackIndex, buf, info) } }
                           }
-                          enc.releaseOutputBuffer(idx, false)
-                          if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
+                          enc.releaseOutputBuffer(idx, false); if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break
                       } else if (!isRecording.get() && idx == MediaCodec.INFO_TRY_AGAIN_LATER) break
                   }
               }
 
               private fun captureAndDrainAudio() {
-                  val rec = audioRecord ?: return; val enc = audioEncoder ?: return
-                  rec.startRecording(); val pcm = ByteBuffer.allocateDirect(4096); val info = MediaCodec.BufferInfo(); val startNs = System.nanoTime()
+                  val rec = audioRecord ?: return; val enc = audioEncoder ?: return; rec.startRecording()
+                  val pcm = ByteBuffer.allocateDirect(4096); val info = MediaCodec.BufferInfo(); val startNs = System.nanoTime()
                   while (isRecording.get()) {
                       pcm.clear(); val n = rec.read(pcm, pcm.capacity())
                       if (n > 0) {
@@ -976,38 +727,24 @@ jobs:
                           for (i in 0 until n / 2) { val s = ((pcm.get(i * 2 + 1).toInt() shl 8) or (pcm.get(i * 2).toInt() and 0xFF)); sum += s * s.toDouble() }
                           onAudioLevelDb((sqrt(sum / (n / 2).coerceAtLeast(1)) / 32768.0).toFloat().coerceIn(0f, 1f))
                           val inIdx = enc.dequeueInputBuffer(10_000)
-                          if (inIdx >= 0) {
-                              val inBuf = enc.getInputBuffer(inIdx)!!; inBuf.clear(); pcm.limit(n); pcm.position(0); inBuf.put(pcm)
-                              enc.queueInputBuffer(inIdx, 0, n, (System.nanoTime() - startNs) / 1000L, 0)
-                          }
+                          if (inIdx >= 0) { val inBuf = enc.getInputBuffer(inIdx)!!; inBuf.clear(); pcm.limit(n); pcm.position(0); inBuf.put(pcm); enc.queueInputBuffer(inIdx, 0, n, (System.nanoTime() - startNs) / 1000L, 0) }
                       }
                       drainAudio(enc, info)
                   }
-                  val eosIdx = enc.dequeueInputBuffer(10_000)
-                  if (eosIdx >= 0) enc.queueInputBuffer(eosIdx, 0, 0, (System.nanoTime() - startNs) / 1000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                  val eosIdx = enc.dequeueInputBuffer(10_000); if (eosIdx >= 0) enc.queueInputBuffer(eosIdx, 0, 0, (System.nanoTime() - startNs) / 1000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                   while (drainAudio(enc, info)) { }
               }
 
               private fun drainAudio(enc: MediaCodec, info: MediaCodec.BufferInfo): Boolean {
                   val idx = enc.dequeueOutputBuffer(info, 5_000)
-                  if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                      synchronized(muxerLock) {
-                          audioTrackIndex = mediaMuxer!!.addTrack(enc.outputFormat)
-                          if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) { mediaMuxer?.start(); muxerStarted = true; muxerLock.notifyAll() }
-                      }
-                      return true
-                  } else if (idx >= 0) {
+                  if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { synchronized(muxerLock) { audioTrackIndex = mediaMuxer!!.addTrack(enc.outputFormat); if (videoTrackIndex >= 0 && audioTrackIndex >= 0 && !muxerStarted) { mediaMuxer?.start(); muxerStarted = true; muxerLock.notifyAll() } }; return true }
+                  else if (idx >= 0) {
                       val buf = enc.getOutputBuffer(idx)
-                      if (buf != null && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) {
-                          waitMuxer()
-                          if (muxerStarted) { buf.position(info.offset); buf.limit(info.offset + info.size); synchronized(muxerLock) { mediaMuxer?.writeSampleData(audioTrackIndex, buf, info) } }
-                      }
-                      enc.releaseOutputBuffer(idx, false)
-                      return (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
+                      if (buf != null && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && info.size > 0) { waitMuxer(); if (muxerStarted) { buf.position(info.offset); buf.limit(info.offset + info.size); synchronized(muxerLock) { mediaMuxer?.writeSampleData(audioTrackIndex, buf, info) } } }
+                      enc.releaseOutputBuffer(idx, false); return (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) == 0
                   }
                   return false
               }
-
               private fun waitMuxer() { synchronized(muxerLock) { var t = 0; while (!muxerStarted && isRecording.get() && t < 20) { muxerLock.wait(50); t++ } } }
           }
 
@@ -1024,10 +761,8 @@ jobs:
               private val sessionExecutor = Executors.newSingleThreadExecutor()
               private var cameraDevice: CameraDevice? = null; private var captureSession: CameraCaptureSession? = null
               private var previewBuilder: CaptureRequest.Builder? = null; private var previewSurface: Surface? = null
-              private var jpegImageReader: ImageReader? = null
-              private var activeLens: ResolvedLens? = null; private var activeChars: CameraCharacteristics? = null
-              private var minFocusDistance = 0f; private var isoRange: Range<Int> = Range(100, 3200)
-              private var exposureRange: Range<Long> = Range(100_000L, 1_000_000_000L); private var zoomRange: Range<Float> = Range(1.0f, 1.0f)
+              private var jpegImageReader: ImageReader? = null; private var activeLens: ResolvedLens? = null; private var activeChars: CameraCharacteristics? = null
+              private var minFocusDistance = 0f; private var isoRange: Range<Int> = Range(100, 3200); private var exposureRange: Range<Long> = Range(100_000L, 1_000_000_000L); private var zoomRange: Range<Float> = Range(1.0f, 1.0f)
               private var currentSettings = ManualCameraSettings(); private var currentSurfaceTexture: SurfaceTexture? = null
 
               fun detectReno11Lenses(): List<ResolvedLens> {
@@ -1035,9 +770,7 @@ jobs:
                   for (id in cameraManager.cameraIdList) {
                       val c = cameraManager.getCameraCharacteristics(id)
                       if (c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
-                          rearIds.add(id)
-                          val s = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-                          val area = (s?.width ?: 0f) * (s?.height ?: 0f)
+                          rearIds.add(id); val s = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE); val area = (s?.width ?: 0f) * (s?.height ?: 0f)
                           if (area > maxArea) { maxArea = area; mainLogicalId = id }
                       }
                   }
@@ -1045,18 +778,14 @@ jobs:
                   val zoomCaps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) mainChars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: Range(1f, 1f) else Range(1f, 1f)
                   var wideId: String? = null; var mainId: String? = mainLogicalId; var teleId: String? = null
                   for (id in rearIds) {
-                      val c = cameraManager.getCameraCharacteristics(id)
-                      val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: continue
-                      val sensorW = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: continue
-                      val eq35 = focal * (36f / sensorW)
+                      val c = cameraManager.getCameraCharacteristics(id); val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: continue
+                      val sensorW = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)?.width ?: continue; val eq35 = focal * (36f / sensorW)
                       when { eq35 < 20f -> wideId = id; eq35 in 20f..34f -> mainId = id; eq35 >= 35f -> teleId = id }
                   }
                   val resolved = mutableListOf<ResolvedLens>()
-                  if (wideId != null) resolved.add(ResolvedLens(LensOption.ULTRAWIDE, wideId, 1f, true))
-                  else if (zoomCaps.lower <= 0.65f) resolved.add(ResolvedLens(LensOption.ULTRAWIDE, mainLogicalId, 0.6f, false))
+                  if (wideId != null) resolved.add(ResolvedLens(LensOption.ULTRAWIDE, wideId, 1f, true)) else if (zoomCaps.lower <= 0.65f) resolved.add(ResolvedLens(LensOption.ULTRAWIDE, mainLogicalId, 0.6f, false))
                   resolved.add(ResolvedLens(LensOption.MAIN, mainId ?: mainLogicalId, 1f, true))
-                  if (teleId != null) resolved.add(ResolvedLens(LensOption.TELE, teleId, 1f, true))
-                  else if (zoomCaps.upper >= 2.0f) resolved.add(ResolvedLens(LensOption.TELE, mainLogicalId, 2.0f, false))
+                  if (teleId != null) resolved.add(ResolvedLens(LensOption.TELE, teleId, 1f, true)) else if (zoomCaps.upper >= 2.0f) resolved.add(ResolvedLens(LensOption.TELE, mainLogicalId, 2.0f, false))
                   onLensDetected(resolved); return resolved
               }
 
@@ -1065,19 +794,16 @@ jobs:
                   if (bgThread == null) { bgThread = HandlerThread("Camera2Bg").apply { start() }; bgHandler = Handler(bgThread!!.looper) }
                   closeCamera(); activeLens = lens; currentSurfaceTexture = st; currentSettings = settings
                   val chars = cameraManager.getCameraCharacteristics(lens.cameraIdToOpen); activeChars = chars
-                  minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
-                  isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(100, 3200)
-                  exposureRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: Range(100_000L, 1_000_000_000L)
+                  minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f; isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE) ?: Range(100, 3200); exposureRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: Range(100_000L, 1_000_000_000L)
                   zoomRange = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) chars.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) ?: Range(1f, 1f) else Range(1f, 1f)
                   val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
-                  val target = chooseBestSize(map.getOutputSizes(SurfaceTexture::class.java), res.width, res.height)
+                  val target = chooseBestSize(map.getOutputSizes(SurfaceTexture::class.java), res)
                   glEngine.updateCameraBufferSize(target.width, target.height)
                   val bestJpeg = map.getOutputSizes(ImageFormat.JPEG).maxByOrNull { it.width * it.height } ?: Size(4096, 3072)
                   jpegImageReader = ImageReader.newInstance(bestJpeg.width, bestJpeg.height, ImageFormat.JPEG, 2).apply {
                       setOnImageAvailableListener({ r ->
                           val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
-                          val buf = img.planes[0].buffer; val bytes = ByteArray(buf.remaining()); buf.get(bytes); img.close()
-                          saveJpegWithLut(bytes)
+                          val buf = img.planes[0].buffer; val bytes = ByteArray(buf.remaining()); buf.get(bytes); img.close(); saveJpegWithLut(bytes, bestJpeg)
                       }, bgHandler)
                   }
                   cameraManager.openCamera(lens.cameraIdToOpen, object : CameraDevice.StateCallback() {
@@ -1092,15 +818,10 @@ jobs:
                   val device = cameraDevice ?: return; val st = currentSurfaceTexture ?: return
                   previewSurface = Surface(st); val surfaces = listOf(previewSurface!!, jpegImageReader!!.surface)
                   val cb = object : CameraCaptureSession.StateCallback() {
-                      override fun onConfigured(session: CameraCaptureSession) {
-                          captureSession = session
-                          previewBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(previewSurface!!); applySettings(this) }
-                          updateRepeating()
-                      }
+                      override fun onConfigured(session: CameraCaptureSession) { captureSession = session; previewBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply { addTarget(previewSurface!!); applySettings(this) }; updateRepeating() }
                       override fun onConfigureFailed(session: CameraCaptureSession) { onCameraError("Không cấu hình được CameraSession") }
                   }
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, surfaces.map { OutputConfiguration(it) }, sessionExecutor, cb))
-                  else device.createCaptureSession(surfaces, cb, bgHandler)
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) device.createCaptureSession(SessionConfiguration(SessionConfiguration.SESSION_REGULAR, surfaces.map { OutputConfiguration(it) }, sessionExecutor, cb)) else device.createCaptureSession(surfaces, cb, bgHandler)
               }
 
               fun updateManualSettings(settings: ManualCameraSettings) { currentSettings = settings; previewBuilder?.let { applySettings(it); updateRepeating() } }
@@ -1110,12 +831,9 @@ jobs:
                   val rect = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
                   val cx = (normX.coerceIn(0f, 1f) * rect.width()).toInt(); val cy = (normY.coerceIn(0f, 1f) * rect.height()).toInt()
                   val mr = MeteringRectangle((cx - 150).coerceAtLeast(0), (cy - 150).coerceAtLeast(0), 300.coerceAtMost(rect.width()), 300.coerceAtMost(rect.height()), MeteringRectangle.METERING_WEIGHT_MAX)
-                  b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(mr))
-                  if (currentSettings.isShutterAuto && currentSettings.isIsoAuto) b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(mr))
-                  b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO)
-                  b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
-                  s.capture(b.build(), null, bgHandler)
-                  b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE); updateRepeating()
+                  b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(mr)); if (currentSettings.isShutterAuto && currentSettings.isIsoAuto) b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(mr))
+                  b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO); b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+                  s.capture(b.build(), null, bgHandler); b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE); updateRepeating()
               }
 
               fun capturePhoto() {
@@ -1125,17 +843,14 @@ jobs:
               }
 
               fun closeCamera() {
-                  runCatching { captureSession?.close() }; captureSession = null
-                  runCatching { cameraDevice?.close() }; cameraDevice = null
-                  runCatching { previewSurface?.release() }; previewSurface = null
-                  runCatching { jpegImageReader?.close() }; jpegImageReader = null
+                  runCatching { captureSession?.close() }; captureSession = null; runCatching { cameraDevice?.close() }; cameraDevice = null
+                  runCatching { previewSurface?.release() }; previewSurface = null; runCatching { jpegImageReader?.close() }; jpegImageReader = null
               }
 
               fun release() { closeCamera(); bgThread?.quitSafely(); bgThread = null; bgHandler = null; sessionExecutor.shutdown() }
 
               private fun updateRepeating() {
-                  val s = captureSession ?: return; val b = previewBuilder ?: return
-                  runCatching {
+                  val s = captureSession ?: return; val b = previewBuilder ?: return; runCatching {
                       s.setRepeatingRequest(b.build(), object : CameraCaptureSession.CaptureCallback() {
                           override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                               result.get(CaptureResult.LENS_FOCUS_DISTANCE)?.let { d -> onFocusDistanceReadout(if (d <= 0.05f) "∞" else String.format("%.2fm", 1.0f / d)) }
@@ -1149,21 +864,16 @@ jobs:
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, (activeLens?.logicalZoomRatio ?: 1f).coerceIn(zoomRange.lower, zoomRange.upper))
                   val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                   b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, ranges?.minByOrNull { abs(it.upper - s.fps) * 10 + abs(it.lower - s.fps) } ?: Range(s.fps, s.fps))
-                  if (s.isShutterAuto && s.isIsoAuto) {
-                      b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON); b.set(CaptureRequest.CONTROL_AE_LOCK, s.aeLocked)
-                  } else {
+                  if (s.isShutterAuto && s.isIsoAuto) { b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON); b.set(CaptureRequest.CONTROL_AE_LOCK, s.aeLocked) }
+                  else {
                       b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
                       b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, (1_000_000_000L / s.shutterDenominator.coerceAtLeast(1)).coerceIn(exposureRange.lower, exposureRange.upper))
                       b.set(CaptureRequest.SENSOR_SENSITIVITY, s.iso.coerceIn(isoRange.lower, isoRange.upper))
                   }
-                  if (s.isWbAuto) {
-                      b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO); b.set(CaptureRequest.CONTROL_AWB_LOCK, s.wbLocked)
-                      b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST)
-                  } else {
-                      b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
-                      b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
-                      b.set(CaptureRequest.COLOR_CORRECTION_GAINS, kelvinToRggb(s.wbKelvin, s.wbTint))
-                      b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, ColorSpaceTransform(intArrayOf(1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1)))
+                  if (s.isWbAuto) { b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO); b.set(CaptureRequest.CONTROL_AWB_LOCK, s.wbLocked); b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_FAST) }
+                  else {
+                      b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF); b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+                      b.set(CaptureRequest.COLOR_CORRECTION_GAINS, kelvinToRggb(s.wbKelvin, s.wbTint)); b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, ColorSpaceTransform(intArrayOf(1, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1, 1, 1)))
                   }
                   if (s.isFocusAuto || minFocusDistance <= 0f) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                   else { b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF); b.set(CaptureRequest.LENS_FOCUS_DISTANCE, s.focusNormalized.coerceIn(0f, 1f) * minFocusDistance) }
@@ -1181,15 +891,35 @@ jobs:
                   return RggbChannelVector((2.0f / r.toFloat().coerceAtLeast(0.2f)).coerceIn(0.8f, 3.5f), (1.0f - tintShift).coerceIn(0.65f, 1.5f), (1.0f - tintShift).coerceIn(0.65f, 1.5f), (2.0f / b.toFloat().coerceAtLeast(0.2f)).coerceIn(0.8f, 3.5f))
               }
 
-              private fun chooseBestSize(choices: Array<Size>, w: Int, h: Int): Size {
-                  val aspect = w.toFloat() / h.toFloat()
-                  return choices.filter { abs((it.width.toFloat() / it.height.toFloat()) - aspect) < 0.05f }.minByOrNull { abs(it.width - w) + abs(it.height - h) } ?: choices.first()
+              private fun chooseBestSize(choices: Array<Size>, res: VideoResolution): Size {
+                  val targetW = if (res == VideoResolution.UHD_4K) 3840 else 1920; val targetH = if (res == VideoResolution.UHD_4K) 2160 else 1080
+                  return choices.filter { abs(it.width.toFloat() / it.height.toFloat() - 16f/9f) < 0.1f }.minByOrNull { abs(it.width - targetW) + abs(it.height - targetH) } ?: choices.first()
               }
 
-              private fun saveJpegWithLut(bytes: ByteArray) {
-                  val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size); val baked = glEngine.bakeLutOntoBitmapSync(decoded)
-                  val outBytes = if (baked === decoded) bytes else ByteArrayOutputStream().use { baked.compress(Bitmap.CompressFormat.JPEG, 96, it); it.toByteArray() }
-                  if (baked !== decoded) baked.recycle(); decoded.recycle()
+              private fun saveJpegWithLut(bytes: ByteArray, sourceSize: Size) {
+                  val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                  val rotation = getDeviceRotation()
+                  
+                  // Rotate and crop logic
+                  val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
+                  val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+                  val aspect = if (rotation == 90 || rotation == 270) sourceSize.height.toFloat() / sourceSize.width.toFloat() else sourceSize.width.toFloat() / sourceSize.height.toFloat()
+                  
+                  val targetAspect = if (rotation == 90 || rotation == 270) {
+                      if (currentSettings.isShutterAuto) 9f/16f else 9f/16f // Simplified for portrait
+                  } else 16f/9f
+                  
+                  val cropW = if (aspect > targetAspect) (rotated.height * targetAspect).toInt() else rotated.width
+                  val cropH = if (aspect > targetAspect) rotated.height else (rotated.width / targetAspect).toInt()
+                  val xOff = (rotated.width - cropW) / 2; val yOff = (rotated.height - cropH) / 2
+                  
+                  var cropped = Bitmap.createBitmap(rotated, xOff, yOff, cropW, cropH)
+                  if (rotated !== decoded) rotated.recycle()
+                  
+                  val baked = glEngine.bakeLutOntoBitmapSync(cropped)
+                  val outBytes = if (baked !== cropped) ByteArrayOutputStream().use { baked.compress(Bitmap.CompressFormat.JPEG, 96, it); it.toByteArray() } else bytes
+                  if (baked !== cropped) baked.recycle(); cropped.recycle(); decoded.recycle()
+
                   val values = ContentValues().apply {
                       put(MediaStore.Images.Media.DISPLAY_NAME, "CINE_IMG_${System.currentTimeMillis()}.jpg"); put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/CineColorReno")
@@ -1197,23 +927,33 @@ jobs:
                   val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                   uri?.let { context.contentResolver.openOutputStream(it)?.use { os -> os.write(outBytes) } }; onPhotoSaved(uri)
               }
+              
+              private fun getDeviceRotation(): Int {
+                  val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                  return when (wm.defaultDisplay.rotation) {
+                      Surface.ROTATION_90 -> 90
+                      Surface.ROTATION_180 -> 180
+                      Surface.ROTATION_270 -> 270
+                      else -> 0
+                  }
+              }
           }
 
-          enum class ActiveHudSheet { NONE, LENS, FPS, SHUTTER, ISO, WB, CODEC, LUT_MANAGER, MONITORING }
+          enum class ActiveHudSheet { NONE, LENS, FPS, SHUTTER, ISO, WB, CODEC, LUT_MANAGER, MONITORING, ASPECT }
 
           data class CinemaUiState(
               val captureMode: CaptureMode = CaptureMode.VIDEO,
               val availableLenses: List<ResolvedLens> = emptyList(),
               val activeLens: ResolvedLens? = null,
               val settings: ManualCameraSettings = ManualCameraSettings(),
-              val resolution: VideoResolution = VideoResolution.UHD_4K,
+              val resolution: VideoResolution = VideoResolution.FHD,
+              val aspectRatio: AspectRatio = AspectRatio.RATIO_16_9,
               val bitrateMbps: Int = 60,
               val preferHevc: Boolean = true,
               val isHevc10BitSupported: Boolean = false,
               val luts: List<CubeLutInfo> = emptyList(),
               val activeLutId: String? = null,
               val renderConfig: RenderConfig = RenderConfig(),
-              val frameGuide: FrameGuide = FrameGuide.NONE,
               val histogram: RgbHistogram = RgbHistogram(),
               val focusDistanceReadout: String = "AF",
               val audioLevel: Float = 0f,
@@ -1259,17 +999,16 @@ jobs:
               fun detachPreviewSurface() = glEngine.detachPreviewSurface()
               fun selectLens(lens: ResolvedLens) {
                   if (_uiState.value.isRecording) return; val st = surfaceTexture ?: return
-                  _uiState.update { it.copy(activeLens = lens, activeSheet = ActiveHudSheet.NONE) }
-                  cameraController.openCamera(lens, st, _uiState.value.resolution, _uiState.value.settings)
+                  _uiState.update { it.copy(activeLens = lens, activeSheet = ActiveHudSheet.NONE) }; cameraController.openCamera(lens, st, _uiState.value.resolution, _uiState.value.settings)
               }
               fun updateSettings(fn: (ManualCameraSettings) -> ManualCameraSettings) { val n = fn(_uiState.value.settings); _uiState.update { it.copy(settings = n) }; cameraController.updateManualSettings(n) }
               fun updateResolution(res: VideoResolution) {
                   if (_uiState.value.isRecording) return; val st = surfaceTexture ?: return; val lens = _uiState.value.activeLens ?: return
                   _uiState.update { it.copy(resolution = res) }; cameraController.openCamera(lens, st, res, _uiState.value.settings)
               }
+              fun setAspectRatio(ratio: AspectRatio) { _uiState.update { it.copy(aspectRatio = ratio) } }
               fun updateCodecConfig(bitrateMbps: Int, preferHevc: Boolean) { _uiState.update { it.copy(bitrateMbps = bitrateMbps, preferHevc = preferHevc) } }
               fun updateRenderConfig(fn: (RenderConfig) -> RenderConfig) { val n = fn(_uiState.value.renderConfig); _uiState.update { it.copy(renderConfig = n) }; glEngine.updateRenderConfig(n) }
-              fun setFrameGuide(g: FrameGuide) = _uiState.update { it.copy(frameGuide = g) }
               fun setCaptureMode(m: CaptureMode) { if (!_uiState.value.isRecording) _uiState.update { it.copy(captureMode = m) } }
               fun toggleSheet(s: ActiveHudSheet) = _uiState.update { it.copy(activeSheet = if (it.activeSheet == s) ActiveHudSheet.NONE else s) }
               fun tapToFocus(nx: Float, ny: Float) = cameraController.triggerTapToFocus(nx, ny)
@@ -1282,15 +1021,21 @@ jobs:
                       showToast(if (uri != null) "Đã lưu video vào Movies/CineColorReno" else "Dừng quay")
                   } else {
                       val res = _uiState.value.resolution
-                      val encSurf = videoRecorder.start(VideoRecordingSpec(res.width, res.height, _uiState.value.settings.fps, _uiState.value.bitrateMbps * 1_000_000, _uiState.value.preferHevc, _uiState.value.isHevc10BitSupported))
-                      glEngine.attachEncoderSurface(encSurf, res.width, res.height); recordingStartMs = System.currentTimeMillis()
+                      val wm = getApplication<Application>().getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                      val rotation = wm.defaultDisplay.rotation
+                      val orientationHint = when (rotation) {
+                          Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0
+                      }
+                      val w = if (res == VideoResolution.UHD_4K) 3840 else 1920
+                      val h = if (res == VideoResolution.UHD_4K) 2160 else 1080
+                      val encSurf = videoRecorder.start(VideoRecordingSpec(w, h, _uiState.value.settings.fps, _uiState.value.bitrateMbps * 1_000_000, _uiState.value.preferHevc, orientationHint))
+                      glEngine.attachEncoderSurface(encSurf, w, h); recordingStartMs = System.currentTimeMillis()
                       _uiState.update { it.copy(isRecording = true, activeSheet = ActiveHudSheet.NONE) }
                   }
               }
 
               fun importLuts(uris: List<Uri>) {
-                  if (uris.isEmpty()) return
-                  viewModelScope.launch {
+                  if (uris.isEmpty()) return; viewModelScope.launch {
                       var ok = 0; var last: CubeLutInfo? = null
                       uris.forEach { uri -> lutRepo.importCubeFile(uri).onSuccess { ok++; last = it } }
                       refreshLuts(); last?.let { selectLut(it) }; showToast("Đã nhập $ok/${uris.size} file .cube LUT")
@@ -1346,26 +1091,20 @@ jobs:
                   )
                   Canvas(Modifier.fillMaxSize()) {
                       val lc = Color.White.copy(alpha = 0.45f)
-                      when (state.frameGuide) {
-                          FrameGuide.THIRDS -> for (i in 1..2) {
-                              drawLine(lc, Offset(size.width * i / 3f, 0f), Offset(size.width * i / 3f, size.height), 1.5f)
-                              drawLine(lc, Offset(0f, size.height * i / 3f), Offset(size.width, size.height * i / 3f), 1.5f)
-                          }
-                          FrameGuide.RATIO_239 -> {
-                              val padY = ((size.height - size.width / 2.39f) / 2f).coerceAtLeast(0f)
-                              drawRect(Color.Black.copy(0.55f), Offset.Zero, androidx.compose.ui.geometry.Size(size.width, padY))
-                              drawRect(Color.Black.copy(0.55f), Offset(0f, size.height - padY), androidx.compose.ui.geometry.Size(size.width, padY))
-                              drawRect(lc, Offset(0f, padY), androidx.compose.ui.geometry.Size(size.width, size.height - 2 * padY), style = Stroke(2f))
-                          }
-                          FrameGuide.RATIO_16_9 -> {
-                              val padY = ((size.height - size.width / (16f / 9f)) / 2f).coerceAtLeast(0f)
-                              drawRect(lc, Offset(0f, padY), androidx.compose.ui.geometry.Size(size.width, size.height - 2 * padY), style = Stroke(2f))
-                          }
-                          FrameGuide.RATIO_9_16 -> {
-                              val w = size.height * (9f / 16f)
-                              drawRect(lc, Offset((size.width - w) / 2f, 0f), androidx.compose.ui.geometry.Size(w, size.height), style = Stroke(2f))
-                          }
-                          FrameGuide.NONE -> Unit
+                      val ratio = state.aspectRatio.value
+                      val canvasRatio = size.width / size.height
+                      if (canvasRatio > ratio) {
+                          val targetW = size.height * ratio
+                          val xOff = (size.width - targetW) / 2
+                          drawRect(Color.Black.copy(0.55f), Offset.Zero, androidx.compose.ui.geometry.Size(xOff, size.height))
+                          drawRect(Color.Black.copy(0.55f), Offset(xOff + targetW, 0f), androidx.compose.ui.geometry.Size(xOff, size.height))
+                          drawRect(lc, Offset(xOff, 0f), androidx.compose.ui.geometry.Size(targetW, size.height), style = Stroke(2f))
+                      } else {
+                          val targetH = size.width / ratio
+                          val yOff = (size.height - targetH) / 2
+                          drawRect(Color.Black.copy(0.55f), Offset.Zero, androidx.compose.ui.geometry.Size(size.width, yOff))
+                          drawRect(Color.Black.copy(0.55f), Offset(0f, yOff + targetH), androidx.compose.ui.geometry.Size(size.width, yOff))
+                          drawRect(lc, Offset(0f, yOff), androidx.compose.ui.geometry.Size(size.width, targetH), style = Stroke(2f))
                       }
                       tapPt?.let { p -> drawRect(AmberAccent, Offset(p.x - 32f, p.y - 32f), androidx.compose.ui.geometry.Size(64f, 64f), style = Stroke(2.5f)) }
                   }
@@ -1382,6 +1121,7 @@ jobs:
                           StatusPill("SHUTTER", if (s.isShutterAuto) "AUTO" else "1/${s.shutterDenominator}", state.activeSheet == ActiveHudSheet.SHUTTER) { viewModel.toggleSheet(ActiveHudSheet.SHUTTER) }
                           StatusPill("ISO", if (s.isIsoAuto) "AUTO" else "${s.iso}", state.activeSheet == ActiveHudSheet.ISO) { viewModel.toggleSheet(ActiveHudSheet.ISO) }
                           StatusPill("WB", if (s.isWbAuto) "AUTO" else "${s.wbKelvin}K", state.activeSheet == ActiveHudSheet.WB) { viewModel.toggleSheet(ActiveHudSheet.WB) }
+                          StatusPill("RATIO", state.aspectRatio.label, state.activeSheet == ActiveHudSheet.ASPECT) { viewModel.toggleSheet(ActiveHudSheet.ASPECT) }
                           StatusPill(if (state.preferHevc) "HEVC" else "H264", "${state.resolution.label} ${state.bitrateMbps}M", state.activeSheet == ActiveHudSheet.CODEC) { viewModel.toggleSheet(ActiveHudSheet.CODEC) }
                       }
                       val sec = state.recordingElapsedMs / 1000; val f = ((state.recordingElapsedMs % 1000) * s.fps / 1000).toInt()
@@ -1392,8 +1132,7 @@ jobs:
                       Canvas(Modifier.size(116.dp, 46.dp).background(PanelBg, RoundedCornerShape(6.dp)).border(1.dp, Color(0xFF2B2B2B), RoundedCornerShape(6.dp)).padding(4.dp)) {
                           val stepX = size.width / 31f
                           fun drawCh(vals: FloatArray, col: Color) {
-                              val p = Path()
-                              vals.forEachIndexed { i, v -> val x = i * stepX; val y = size.height * (1f - v.coerceIn(0f, 1f)); if (i == 0) p.moveTo(x, y) else p.lineTo(x, y) }
+                              val p = Path(); vals.forEachIndexed { i, v -> val x = i * stepX; val y = size.height * (1f - v.coerceIn(0f, 1f)); if (i == 0) p.moveTo(x, y) else p.lineTo(x, y) }
                               drawPath(p, col.copy(0.8f), style = Stroke(2f))
                           }
                           drawCh(state.histogram.red, Color(0xFFFF453A)); drawCh(state.histogram.green, Color(0xFF32D74B)); drawCh(state.histogram.blue, Color(0xFF0A84FF))
@@ -1470,10 +1209,13 @@ jobs:
                                       Text("Tint: ${s.wbTint}", style = MonoStyle.copy(fontSize = 11.sp))
                                       Slider(s.wbTint.toFloat(), { v -> viewModel.updateSettings { it.copy(isWbAuto = false, wbTint = v.toInt()) } }, valueRange = -50f..50f, colors = SliderDefaults.colors(thumbColor = AmberAccent, activeTrackColor = AmberAccent))
                                   }
+                                  ActiveHudSheet.ASPECT -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                      AspectRatio.entries.forEach { r -> OptionChip(r.label, state.aspectRatio == r) { viewModel.setAspectRatio(r) } }
+                                  }
                                   ActiveHudSheet.CODEC -> {
                                       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                           VideoResolution.entries.forEach { r -> OptionChip(r.label, state.resolution == r) { viewModel.updateResolution(r) } }
-                                          OptionChip("HEVC${if (state.isHevc10BitSupported) " 10b" else ""}", state.preferHevc) { viewModel.updateCodecConfig(state.bitrateMbps, true) }
+                                          OptionChip("HEVC", state.preferHevc) { viewModel.updateCodecConfig(state.bitrateMbps, true) }
                                           OptionChip("H.264", !state.preferHevc) { viewModel.updateCodecConfig(state.bitrateMbps, false) }
                                       }
                                       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(25, 50, 75, 100).forEach { m -> OptionChip("$m Mbps", state.bitrateMbps == m) { viewModel.updateCodecConfig(m, state.preferHevc) } } }
@@ -1486,7 +1228,6 @@ jobs:
                                       }
                                       Text("Zebra: ${(state.renderConfig.zebraThreshold * 100).toInt()}%", style = MonoStyle.copy(fontSize = 11.sp))
                                       Slider(state.renderConfig.zebraThreshold, { v -> viewModel.updateRenderConfig { it.copy(zebraThreshold = v) } }, valueRange = 0.7f..1f, colors = SliderDefaults.colors(thumbColor = AmberAccent, activeTrackColor = AmberAccent))
-                                      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { FrameGuide.entries.forEach { g -> OptionChip(g.label, state.frameGuide == g) { viewModel.setFrameGuide(g) } } }
                                   }
                                   ActiveHudSheet.LUT_MANAGER -> {
                                       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
