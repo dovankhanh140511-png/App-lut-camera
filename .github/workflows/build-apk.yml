@@ -4,6 +4,8 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -2630,3 +2632,13 @@ jobs:
         with:
           name: CameraLUT-Release-APK
           path: app/build/outputs/apk/release/app-release.apk
+- name: Publish Direct APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk CameraLUT-v${{ github.run_number }}.apk
+          gh release create "v${{ github.run_number }}" "CameraLUT-v${{ github.run_number }}.apk" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "Camera LUT Build #${{ github.run_number }}" \
+            --notes "Tải trực tiếp file .apk để cài lên OPPO Reno11 5G."
