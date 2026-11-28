@@ -1,4 +1,4 @@
-name: Build CineColor Reno APK
+name: Build Camera LUT APK
 
 on:
   push:
@@ -22,7 +22,7 @@ jobs:
 
       - name: Generate Android Project & Keystore
         run: |
-          mkdir -p app/src/main/java/com/cinecolor/reno app/src/main/res/values
+          mkdir -p app/src/main/java/com/cinecolor/reno app/src/main/res/values app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26
 
           cat << 'EOF' > gradle.properties
           org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
@@ -46,7 +46,7 @@ jobs:
                   mavenCentral()
               }
           }
-          rootProject.name = "CineColorReno"
+          rootProject.name = "CameraLUT"
           include(":app")
           EOF
 
@@ -78,8 +78,8 @@ jobs:
                   applicationId = "com.cinecolor.reno"
                   minSdk = 30
                   targetSdk = 35
-                  versionCode = 3
-                  versionName = "2.1.0"
+                  versionCode = 4
+                  versionName = "2.2.0"
               }
 
               signingConfigs {
@@ -125,6 +125,85 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/res/drawable/ic_launcher_background.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#0D0D0D"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#161616"
+                  android:pathData="M54,10 A44,44 0 1,0 54,98 A44,44 0 1,0 54,10 Z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/ic_launcher_foreground.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <!-- Outer Metal Cinema Lens Barrel -->
+              <path
+                  android:fillColor="#1E1E1E"
+                  android:strokeColor="#3A3A3A"
+                  android:strokeWidth="2.5"
+                  android:pathData="M54,24 A30,30 0 1,0 54,84 A30,30 0 1,0 54,24 Z" />
+              <!-- Inner Optical Housing -->
+              <path
+                  android:fillColor="#101318"
+                  android:strokeColor="#2A2A2A"
+                  android:strokeWidth="1.5"
+                  android:pathData="M54,32 A22,22 0 1,0 54,76 A22,22 0 1,0 54,32 Z" />
+              <!-- Blackmagic-style Amber LUT Ring Arc -->
+              <path
+                  android:strokeColor="#FF9500"
+                  android:strokeWidth="3"
+                  android:strokeLineCap="round"
+                  android:pathData="M34,42 A23,23 0 0,1 66,34" />
+              <path
+                  android:strokeColor="#FF9500"
+                  android:strokeWidth="2"
+                  android:strokeLineCap="round"
+                  android:pathData="M74,66 A23,23 0 0,1 42,74" />
+              <!-- Lens Glass Core -->
+              <path
+                  android:fillColor="#091526"
+                  android:strokeColor="#1D4E89"
+                  android:strokeWidth="1.5"
+                  android:pathData="M54,43 A11,11 0 1,0 54,65 A11,11 0 1,0 54,43 Z" />
+              <!-- Optical Glare Reflection -->
+              <path
+                  android:fillColor="#66FFFFFF"
+                  android:pathData="M48,47 A3.2,3.2 0 1,0 48,53.4 A3.2,3.2 0 1,0 48,47 Z" />
+              <!-- REC Red Tally Dot -->
+              <path
+                  android:fillColor="#FF3B30"
+                  android:pathData="M75,28 A4.2,4.2 0 1,0 75,36.4 A4.2,4.2 0 1,0 75,28 Z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
+          </adaptive-icon>
+          EOF
+
           cat << 'EOF' > app/src/main/AndroidManifest.xml
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
@@ -135,7 +214,9 @@ jobs:
 
               <application
                   android:allowBackup="true"
-                  android:label="CineColor Reno"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:label="Camera LUT"
                   android:supportsRtl="true"
                   android:theme="@style/Theme.CineColorReno">
                   <activity
@@ -189,7 +270,6 @@ jobs:
           import android.media.ImageReader
           import android.media.MediaCodec
           import android.media.MediaCodecInfo
-          import android.media.MediaCodecList
           import android.media.MediaFormat
           import android.media.MediaMuxer
           import android.media.MediaRecorder
@@ -309,9 +389,9 @@ jobs:
           }
 
           data class ManualCameraSettings(
-              val fps: Int = 24,
+              val fps: Int = 30,
               val isShutterAuto: Boolean = true,
-              val shutterDenominator: Int = 48,
+              val shutterDenominator: Int = 60,
               val isIsoAuto: Boolean = true,
               val iso: Int = 200,
               val aeLocked: Boolean = false,
@@ -565,6 +645,11 @@ jobs:
               private var previewEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
               private var encoderEglSurface: EGLSurface = EGL14.EGL_NO_SURFACE
 
+              // Pending preview attachment nếu TextureView callback chạy trước khi glEngine.start()
+              @Volatile private var pendingPreviewSt: SurfaceTexture? = null
+              @Volatile private var pendingPreviewW = 1920
+              @Volatile private var pendingPreviewH = 1080
+
               private var previewWidth = 1920
               private var previewHeight = 1080
               private var videoWidth = 1920
@@ -577,6 +662,7 @@ jobs:
               private var cameraProgram = 0
               private var photoProgram = 0
               private var cameraTexId = 0
+              private var dummyLutTexId = 0
               private var surfaceTexture: SurfaceTexture? = null
 
               private lateinit var vertexBuffer: FloatBuffer
@@ -612,37 +698,51 @@ jobs:
                       photoProgram = linkProgram(Shaders.VERTEX_SHADER, Shaders.PHOTO_LUT_FRAGMENT_SHADER)
                       initQuadBuffers()
                       initCameraTexture()
+                      initDummy3DLut()
                       initHistogramFbo()
+                      pendingPreviewSt?.let { st ->
+                          attachPreviewInternal(st, pendingPreviewW, pendingPreviewH)
+                      }
                       surfaceTexture?.let(onSurfaceTextureReady)
                   }
               }
 
               fun attachPreviewSurfaceTexture(viewSurfaceTexture: SurfaceTexture, width: Int, height: Int, displayRotation: Int) {
                   previewDisplayRotation = displayRotation
+                  pendingPreviewSt = viewSurfaceTexture
+                  pendingPreviewW = max(1, width)
+                  pendingPreviewH = max(1, height)
                   glHandler?.post {
-                      if (engineReleased.get() || eglConfig == null) return@post
-                      previewWidth = max(1, width)
-                      previewHeight = max(1, height)
-                      if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
-                          makeCurrent(pbufferSurface)
-                          EGL14.eglDestroySurface(eglDisplay, previewEglSurface)
-                          previewEglSurface = EGL14.EGL_NO_SURFACE
+                      if (!engineReleased.get() && eglConfig != null) {
+                          attachPreviewInternal(viewSurfaceTexture, pendingPreviewW, pendingPreviewH)
                       }
-                      previewWindowSurface?.release()
-                      previewWindowSurface = Surface(viewSurfaceTexture)
-                      previewEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, previewWindowSurface, intArrayOf(EGL14.EGL_NONE), 0)
-                      if (previewEglSurface == EGL14.EGL_NO_SURFACE) {
-                          onGlError("Lỗi tạo EGL Preview Surface (${EGL14.eglGetError()})")
-                      } else {
-                          makeCurrent(previewEglSurface)
-                      }
+                  }
+              }
+
+              private fun attachPreviewInternal(viewSurfaceTexture: SurfaceTexture, width: Int, height: Int) {
+                  previewWidth = width
+                  previewHeight = height
+                  if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
+                      makeCurrent(pbufferSurface)
+                      EGL14.eglDestroySurface(eglDisplay, previewEglSurface)
+                      previewEglSurface = EGL14.EGL_NO_SURFACE
+                  }
+                  previewWindowSurface?.release()
+                  previewWindowSurface = Surface(viewSurfaceTexture)
+                  previewEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, previewWindowSurface, intArrayOf(EGL14.EGL_NONE), 0)
+                  if (previewEglSurface == EGL14.EGL_NO_SURFACE) {
+                      onGlError("Lỗi EGL Preview Surface: ${EGL14.eglGetError()}")
+                  } else {
+                      makeCurrent(previewEglSurface)
                   }
               }
 
               fun updatePreviewSize(width: Int, height: Int, displayRotation: Int) {
                   previewDisplayRotation = displayRotation
-                  previewWidth = max(1, width)
-                  previewHeight = max(1, height)
+                  pendingPreviewW = max(1, width)
+                  pendingPreviewH = max(1, height)
+                  previewWidth = pendingPreviewW
+                  previewHeight = pendingPreviewH
               }
 
               fun updatePreviewRotation(displayRotation: Int) {
@@ -650,6 +750,7 @@ jobs:
               }
 
               fun detachPreviewSurface() {
+                  pendingPreviewSt = null
                   val latch = CountDownLatch(1)
                   glHandler?.post {
                       if (previewEglSurface != EGL14.EGL_NO_SURFACE) {
@@ -775,6 +876,7 @@ jobs:
                       surfaceTexture = null
                       lutCache.values.forEach { GLES30.glDeleteTextures(1, intArrayOf(it.texId), 0) }
                       lutCache.clear()
+                      if (dummyLutTexId != 0) GLES30.glDeleteTextures(1, intArrayOf(dummyLutTexId), 0)
                       if (cameraTexId != 0) GLES30.glDeleteTextures(1, intArrayOf(cameraTexId), 0)
                       if (histTex != 0) GLES30.glDeleteTextures(1, intArrayOf(histTex), 0)
                       if (histFbo != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(histFbo), 0)
@@ -822,10 +924,7 @@ jobs:
                       )
                   }
                   eglConfig = cfgs[0]
-                  if (eglConfig == null) {
-                      onGlError("Không khởi tạo được EGLConfig")
-                      return
-                  }
+                  if (eglConfig == null) { onGlError("Lỗi EGLConfig"); return }
                   eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
                   pbufferSurface = EGL14.eglCreatePbufferSurface(eglDisplay, eglConfig, intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
                   makeCurrent(pbufferSurface)
@@ -851,6 +950,20 @@ jobs:
                       setDefaultBufferSize(cameraWidth, cameraHeight)
                       setOnFrameAvailableListener({ st -> if (!engineReleased.get()) drawFrame(st) }, glHandler)
                   }
+              }
+
+              // Bắt buộc có 3D Texture gắn vào Unit 1 để tránh đụng Unit 0 với samplerExternalOES trên Mali-G68
+              private fun initDummy3DLut() {
+                  val tex = IntArray(1)
+                  GLES30.glGenTextures(1, tex, 0)
+                  dummyLutTexId = tex[0]
+                  GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, dummyLutTexId)
+                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+                  GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+                  val px = ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).apply {
+                      put(255.toByte()); put(255.toByte()); put(255.toByte()); put(255.toByte()); position(0)
+                  }
+                  GLES30.glTexImage3D(GLES30.GL_TEXTURE_3D, 0, GLES30.GL_RGBA8, 1, 1, 1, 0, GLES30.GL_RGBA, GLES30.GL_UNSIGNED_BYTE, px)
               }
 
               private fun initHistogramFbo() {
@@ -925,17 +1038,20 @@ jobs:
               }
 
               private fun bindLutUniforms(program: Int, lut: CachedGpuLut?, applyLut: Boolean) {
+                  GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+                  GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLutTex"), 1)
                   if (applyLut && lut != null) {
-                      GLES30.glActiveTexture(GLES30.GL_TEXTURE1); GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lut.texId)
-                      GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uLutTex"), 1)
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lut.texId)
                       GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uHasLut"), 1)
                       GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutIntensity"), renderConfig.lutIntensity)
                       GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutSize"), lut.size)
                       GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uDomainMin"), 1, lut.domainMin, 0)
                       GLES30.glUniform3fv(GLES30.glGetUniformLocation(program, "uDomainMax"), 1, lut.domainMax, 0)
                   } else {
+                      GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, dummyLutTexId)
                       GLES30.glUniform1i(GLES30.glGetUniformLocation(program, "uHasLut"), 0)
                       GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutIntensity"), 0f)
+                      GLES30.glUniform1f(GLES30.glGetUniformLocation(program, "uLutSize"), 1f)
                   }
               }
 
@@ -1036,7 +1152,6 @@ jobs:
               val fps: Int,
               val bitrateBps: Int,
               val preferHevc: Boolean = true,
-              val prefer10Bit: Boolean = true,
               val orientationHint: Int = 0
           )
 
@@ -1048,20 +1163,13 @@ jobs:
               private val muxerLock = Object(); private val isRecording = AtomicBoolean(false)
               private var videoDrainThread: Thread? = null; private var audioThread: Thread? = null
 
-              fun isHevc10BitSupported(): Boolean = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
-                  info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, true) } &&
-                      info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC).profileLevels.any {
-                          it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 || it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
-                      }
-              }
-
               @SuppressLint("MissingPermission")
               fun start(spec: VideoRecordingSpec): Surface {
                   val values = ContentValues().apply {
                       put(MediaStore.Video.Media.DISPLAY_NAME, "CINE_${System.currentTimeMillis()}.mp4")
                       put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
                       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                          put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CineColorReno")
+                          put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/CameraLUT")
                           put(MediaStore.Video.Media.IS_PENDING, 1)
                       }
                   }
@@ -1078,9 +1186,6 @@ jobs:
                       setInteger(MediaFormat.KEY_FRAME_RATE, spec.fps)
                       setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                       setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-                      if (spec.preferHevc && spec.prefer10Bit && isHevc10BitSupported()) {
-                          setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10)
-                      }
                   }
                   videoEncoder = MediaCodec.createEncoderByType(mime).apply { configure(vFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE) }
                   val inputSurface = videoEncoder!!.createInputSurface()
@@ -1188,9 +1293,9 @@ jobs:
               private val context: Context,
               private val glEngine: CameraGlEngine,
               private val onLensDetected: (List<ResolvedLens>) -> Unit,
-              private val onMaxFpsDetected: (Int) -> Unit,
               private val onFocusDistanceReadout: (String) -> Unit,
               private val onPhotoSaved: (Uri?) -> Unit,
+              private val onFpsFallback: (Int) -> Unit,
               private val onCameraError: (String) -> Unit
           ) {
               private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -1232,44 +1337,17 @@ jobs:
                   onLensDetected(resolved); return resolved
               }
 
-              fun queryMaxSupportedFps(lens: ResolvedLens, res: VideoResolution, preferHevc: Boolean): Int {
-                  return runCatching {
-                      val chars = cameraManager.getCameraCharacteristics(lens.cameraIdToOpen)
-                      val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return@runCatching 30
-                      val chosen = chooseBestSize(map.getOutputSizes(SurfaceTexture::class.java), res)
-                      val minDurNs = runCatching { map.getOutputMinFrameDuration(SurfaceTexture::class.java, chosen) }.getOrDefault(0L)
-                      val sensorMax = if (minDurNs > 0L) (1_000_000_000.0 / minDurNs + 0.5).toInt().coerceIn(24, 120)
-                      else chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.maxOfOrNull { it.upper } ?: 30
-
-                      val mime = if (preferHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-                      val encMax = runCatching {
-                          MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-                              .firstOrNull { it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }
-                              ?.getCapabilitiesForType(mime)?.videoCapabilities
-                              ?.getSupportedFrameRatesFor(chosen.width, chosen.height)?.upper?.toInt()
-                      }.getOrNull() ?: 60
-
-                      minOf(sensorMax, encMax).coerceAtLeast(24)
-                  }.getOrDefault(30)
-              }
-
               @SuppressLint("MissingPermission")
               fun openCamera(
                   lens: ResolvedLens,
                   st: SurfaceTexture,
                   res: VideoResolution,
                   mode: CaptureMode,
-                  settings: ManualCameraSettings,
-                  preferHevc: Boolean
+                  settings: ManualCameraSettings
               ) {
                   if (bgThread == null) { bgThread = HandlerThread("Camera2Bg").apply { start() }; bgHandler = Handler(bgThread!!.looper) }
                   closeCamera()
-                  activeLens = lens; currentSurfaceTexture = st; currentMode = mode
-
-                  val maxFps = queryMaxSupportedFps(lens, res, preferHevc)
-                  onMaxFpsDetected(maxFps)
-                  val clampedSettings = if (settings.fps > maxFps) settings.copy(fps = maxFps) else settings
-                  currentSettings = clampedSettings
+                  activeLens = lens; currentSurfaceTexture = st; currentMode = mode; currentSettings = settings
 
                   val chars = cameraManager.getCameraCharacteristics(lens.cameraIdToOpen); activeChars = chars
                   minFocusDistance = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
@@ -1299,7 +1377,7 @@ jobs:
 
                   runCatching {
                       cameraManager.openCamera(lens.cameraIdToOpen, object : CameraDevice.StateCallback() {
-                          override fun onOpened(device: CameraDevice) { cameraDevice = device; createSession() }
+                          override fun onOpened(device: CameraDevice) { cameraDevice = device; createSession(usePreviewTemplate = (mode == CaptureMode.PHOTO)) }
                           override fun onDisconnected(device: CameraDevice) { device.close(); cameraDevice = null }
                           override fun onError(device: CameraDevice, error: Int) { device.close(); cameraDevice = null; onCameraError("Camera2 error: $error") }
                       }, bgHandler)
@@ -1307,15 +1385,16 @@ jobs:
               }
 
               @Suppress("DEPRECATION")
-              private fun createSession() {
+              private fun createSession(usePreviewTemplate: Boolean) {
                   val device = cameraDevice ?: return; val st = currentSurfaceTexture ?: return
+                  previewSurface?.release()
                   previewSurface = Surface(st)
                   val surfaces = if (currentMode == CaptureMode.PHOTO && jpegImageReader != null) {
                       listOf(previewSurface!!, jpegImageReader!!.surface)
                   } else {
                       listOf(previewSurface!!)
                   }
-                  val template = if (currentMode == CaptureMode.PHOTO) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
+                  val template = if (usePreviewTemplate) CameraDevice.TEMPLATE_PREVIEW else CameraDevice.TEMPLATE_RECORD
                   val cb = object : CameraCaptureSession.StateCallback() {
                       override fun onConfigured(session: CameraCaptureSession) {
                           captureSession = session
@@ -1326,7 +1405,16 @@ jobs:
                           updateRepeating()
                       }
                       override fun onConfigureFailed(session: CameraCaptureSession) {
-                          onCameraError("Phần cứng từ chối cấu hình ${currentSettings.fps}fps — thử giảm FPS/độ phân giải")
+                          if (!usePreviewTemplate) {
+                              // Fallback tự động nếu chip không nhận TEMPLATE_RECORD ở cấu hình hiện tại
+                              createSession(usePreviewTemplate = true)
+                          } else if (currentSettings.fps > 30) {
+                              currentSettings = currentSettings.copy(fps = 30)
+                              onFpsFallback(30)
+                              createSession(usePreviewTemplate = true)
+                          } else {
+                              onCameraError("Lỗi cấu hình luồng Camera")
+                          }
                       }
                   }
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -1388,7 +1476,13 @@ jobs:
                   val chars = activeChars ?: return; val s = currentSettings
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) b.set(CaptureRequest.CONTROL_ZOOM_RATIO, (activeLens?.logicalZoomRatio ?: 1f).coerceIn(zoomRange.lower, zoomRange.upper))
                   val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
-                  b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, ranges?.minByOrNull { abs(it.upper - s.fps) * 10 + abs(it.lower - s.fps) } ?: Range(s.fps, s.fps))
+                  if (ranges != null && ranges.isNotEmpty()) {
+                      val bestRange = ranges.minByOrNull { r ->
+                          val containsFps = if (s.fps in r.lower..r.upper) 0 else 100
+                          containsFps + abs(r.upper - s.fps) * 10 + abs(r.lower - s.fps)
+                      }
+                      if (bestRange != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
+                  }
                   if (s.isShutterAuto && s.isIsoAuto) { b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON); b.set(CaptureRequest.CONTROL_AE_LOCK, s.aeLocked) }
                   else {
                       b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
@@ -1456,7 +1550,7 @@ jobs:
                   val values = ContentValues().apply {
                       put(MediaStore.Images.Media.DISPLAY_NAME, "CINE_IMG_${System.currentTimeMillis()}.jpg")
                       put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/CineColorReno")
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/CameraLUT")
                   }
                   val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
                   uri?.let { context.contentResolver.openOutputStream(it)?.use { os -> os.write(outBytes) } }
@@ -1472,11 +1566,9 @@ jobs:
               val activeLens: ResolvedLens? = null,
               val settings: ManualCameraSettings = ManualCameraSettings(),
               val resolution: VideoResolution = VideoResolution.FHD,
-              val maxSupportedFps: Int = 60,
               val aspectRatio: AspectRatio = AspectRatio.RATIO_16_9,
               val bitrateMbps: Int = 60,
               val preferHevc: Boolean = true,
-              val isHevc10BitSupported: Boolean = false,
               val luts: List<CubeLutInfo> = emptyList(),
               val activeLutId: String? = null,
               val renderConfig: RenderConfig = RenderConfig(),
@@ -1504,7 +1596,7 @@ jobs:
                       val def = lenses.firstOrNull { it.option == LensOption.MAIN } ?: lenses.firstOrNull()
                       if (def != null) {
                           _uiState.update { it.copy(activeLens = def) }
-                          openWithHardwareCheck(def, st, _uiState.value.resolution, _uiState.value.captureMode)
+                          cameraController.openCamera(def, st, _uiState.value.resolution, _uiState.value.captureMode, _uiState.value.settings)
                       }
                   },
                   onHistogramUpdated = { h -> _uiState.update { it.copy(histogram = h) } },
@@ -1522,25 +1614,16 @@ jobs:
                   context = app,
                   glEngine = glEngine,
                   onLensDetected = { l -> _uiState.update { it.copy(availableLenses = l) } },
-                  onMaxFpsDetected = { maxFps ->
-                      _uiState.update { st ->
-                          val clampedFps = st.settings.fps.coerceAtMost(maxFps)
-                          st.copy(maxSupportedFps = maxFps, settings = st.settings.copy(fps = clampedFps))
-                      }
-                  },
                   onFocusDistanceReadout = { txt -> _uiState.update { it.copy(focusDistanceReadout = txt) } },
-                  onPhotoSaved = { uri -> showToast(if (uri != null) "Đã lưu ảnh vào Pictures/CineColorReno" else "Lỗi lưu ảnh") },
+                  onPhotoSaved = { uri -> showToast(if (uri != null) "Đã lưu ảnh vào Pictures/CameraLUT" else "Lỗi lưu ảnh") },
+                  onFpsFallback = { fallbackFps ->
+                      _uiState.update { it.copy(settings = it.settings.copy(fps = fallbackFps)) }
+                      showToast("4K 60fps không ổn định, đã tự hạ về ${fallbackFps}fps")
+                  },
                   onCameraError = { msg -> showToast(msg) }
               )
 
-              init {
-                  _uiState.update { it.copy(isHevc10BitSupported = videoRecorder.isHevc10BitSupported()) }
-                  refreshLuts()
-              }
-
-              private fun openWithHardwareCheck(lens: ResolvedLens, st: SurfaceTexture, res: VideoResolution, mode: CaptureMode) {
-                  cameraController.openCamera(lens, st, res, mode, _uiState.value.settings, _uiState.value.preferHevc)
-              }
+              init { refreshLuts() }
 
               fun updateDisplayRotation(rotation: Int) {
                   displayRotation = rotation
@@ -1551,7 +1634,9 @@ jobs:
                   glEngine.start()
                   val st = surfaceTexture
                   val lens = _uiState.value.activeLens
-                  if (st != null && lens != null) openWithHardwareCheck(lens, st, _uiState.value.resolution, _uiState.value.captureMode)
+                  if (st != null && lens != null) {
+                      cameraController.openCamera(lens, st, _uiState.value.resolution, _uiState.value.captureMode, _uiState.value.settings)
+                  }
               }
 
               fun onPausePipeline() {
@@ -1572,32 +1657,30 @@ jobs:
                   if (_uiState.value.isRecording) return
                   val st = surfaceTexture ?: return
                   _uiState.update { it.copy(activeLens = lens, activeSheet = ActiveHudSheet.NONE) }
-                  openWithHardwareCheck(lens, st, _uiState.value.resolution, _uiState.value.captureMode)
+                  cameraController.openCamera(lens, st, _uiState.value.resolution, _uiState.value.captureMode, _uiState.value.settings)
               }
 
               fun updateSettings(fn: (ManualCameraSettings) -> ManualCameraSettings) {
-                  val rawNext = fn(_uiState.value.settings)
-                  val maxFps = _uiState.value.maxSupportedFps
-                  val next = if (rawNext.fps > maxFps) rawNext.copy(fps = maxFps) else rawNext
+                  val next = fn(_uiState.value.settings)
+                  val oldFps = _uiState.value.settings.fps
                   _uiState.update { it.copy(settings = next) }
                   cameraController.updateManualSettings(next)
+                  if (next.fps != oldFps && _uiState.value.resolution == VideoResolution.UHD_4K && next.fps == 60) {
+                      showToast("Đang bật 4K 60fps (Thử nghiệm)")
+                  }
               }
 
               fun updateResolution(res: VideoResolution) {
                   if (_uiState.value.isRecording) return
                   val st = surfaceTexture ?: return
                   val lens = _uiState.value.activeLens ?: return
-                  val maxFps = cameraController.queryMaxSupportedFps(lens, res, _uiState.value.preferHevc)
-                  val prevFps = _uiState.value.settings.fps
-                  _uiState.update {
-                      it.copy(
-                          resolution = res,
-                          maxSupportedFps = maxFps,
-                          settings = it.settings.copy(fps = prevFps.coerceAtMost(maxFps))
-                      )
-                  }
-                  if (prevFps > maxFps) showToast("${res.label} trên máy hỗ trợ tối đa $maxFps FPS")
-                  openWithHardwareCheck(lens, st, res, _uiState.value.captureMode)
+                  // 4K mặc định chuyển về 30fps cho ổn định (vẫn có thể bấm chọn lại 60fps để test)
+                  val nextSettings = if (res == VideoResolution.UHD_4K && _uiState.value.settings.fps > 30) {
+                      showToast("4K mặc định 30fps (có thể chọn 60fps ở mục FPS)")
+                      _uiState.value.settings.copy(fps = 30)
+                  } else _uiState.value.settings
+                  _uiState.update { it.copy(resolution = res, settings = nextSettings) }
+                  cameraController.openCamera(lens, st, res, _uiState.value.captureMode, nextSettings)
               }
 
               fun setAspectRatio(ratio: AspectRatio) {
@@ -1606,16 +1689,7 @@ jobs:
               }
 
               fun updateCodecConfig(bitrateMbps: Int, preferHevc: Boolean) {
-                  val lens = _uiState.value.activeLens
-                  val maxFps = if (lens != null) cameraController.queryMaxSupportedFps(lens, _uiState.value.resolution, preferHevc) else _uiState.value.maxSupportedFps
-                  _uiState.update {
-                      it.copy(
-                          bitrateMbps = bitrateMbps,
-                          preferHevc = preferHevc,
-                          maxSupportedFps = maxFps,
-                          settings = it.settings.copy(fps = it.settings.fps.coerceAtMost(maxFps))
-                      )
-                  }
+                  _uiState.update { it.copy(bitrateMbps = bitrateMbps, preferHevc = preferHevc) }
               }
 
               fun updateRenderConfig(fn: (RenderConfig) -> RenderConfig) {
@@ -1629,7 +1703,7 @@ jobs:
                   _uiState.update { it.copy(captureMode = m) }
                   val st = surfaceTexture ?: return
                   val lens = _uiState.value.activeLens ?: return
-                  openWithHardwareCheck(lens, st, _uiState.value.resolution, m)
+                  cameraController.openCamera(lens, st, _uiState.value.resolution, m, _uiState.value.settings)
               }
 
               fun toggleSheet(s: ActiveHudSheet) = _uiState.update { it.copy(activeSheet = if (it.activeSheet == s) ActiveHudSheet.NONE else s) }
@@ -1645,7 +1719,7 @@ jobs:
                       glEngine.detachEncoderSurface()
                       val uri = videoRecorder.stop()
                       _uiState.update { it.copy(isRecording = false, recordingElapsedMs = 0L, audioLevel = 0f) }
-                      showToast(if (uri != null) "Đã lưu video vào Movies/CineColorReno" else "Dừng quay")
+                      showToast(if (uri != null) "Đã lưu video vào Movies/CameraLUT" else "Dừng quay")
                   } else {
                       val res = _uiState.value.resolution
                       val rot = displayRotation
@@ -1656,7 +1730,7 @@ jobs:
                           VideoRecordingSpec(
                               w, h, _uiState.value.settings.fps,
                               _uiState.value.bitrateMbps * 1_000_000,
-                              _uiState.value.preferHevc, _uiState.value.isHevc10BitSupported, 0
+                              _uiState.value.preferHevc, 0
                           )
                       )
                       glEngine.attachEncoderSurface(encSurf, w, h, rot)
@@ -1725,7 +1799,7 @@ jobs:
                       },
                       factory = { ctx ->
                           TextureView(ctx).apply {
-                              isOpaque = false
+                              isOpaque = true
                               surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                   override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                       viewModel.attachPreviewTexture(st, w, h)
@@ -1861,10 +1935,12 @@ jobs:
                                       state.availableLenses.forEach { l -> OptionChip("${l.option.label} ${if (l.isDirectPhysical) "(PHY)" else "(LOG)"}", state.activeLens?.option == l.option) { viewModel.selectLens(l) } }
                                   }
                                   ActiveHudSheet.FPS -> {
-                                      Text("Phần cứng (${state.resolution.label}): Tối đa ${state.maxSupportedFps} FPS", style = MonoStyle.copy(fontSize = 11.sp, color = TextMuted))
+                                      val hint = if (state.resolution == VideoResolution.UHD_4K) "4K mặc định 30fps · 60fps thử nghiệm nếu máy ổn định" else "1080p hỗ trợ đầy đủ đến 60fps"
+                                      Text(hint, style = MonoStyle.copy(fontSize = 11.sp, color = TextMuted))
                                       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                          listOf(24, 25, 30, 60).filter { it <= state.maxSupportedFps }.forEach { f ->
-                                              OptionChip("$f FPS", s.fps == f) { viewModel.updateSettings { it.copy(fps = f) } }
+                                          listOf(24, 25, 30, 60).forEach { f ->
+                                              val label = if (state.resolution == VideoResolution.UHD_4K && f == 60) "60 (Exp)" else "$f FPS"
+                                              OptionChip(label, s.fps == f) { viewModel.updateSettings { it.copy(fps = f) } }
                                           }
                                       }
                                   }
@@ -1890,10 +1966,10 @@ jobs:
                                       AspectRatio.entries.forEach { r -> OptionChip(r.label, state.aspectRatio == r) { viewModel.setAspectRatio(r) } }
                                   }
                                   ActiveHudSheet.CODEC -> {
-                                      Text("4K Max 30fps · 1080p Max 60fps (hiện tại Max ${state.maxSupportedFps}fps)", style = MonoStyle.copy(fontSize = 10.sp, color = TextMuted))
+                                      Text("1080p: 60fps · 4K: 30fps (có thể bật 60fps thử nghiệm)", style = MonoStyle.copy(fontSize = 10.sp, color = TextMuted))
                                       Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                           VideoResolution.entries.forEach { r -> OptionChip(r.label, state.resolution == r) { viewModel.updateResolution(r) } }
-                                          OptionChip("HEVC${if (state.isHevc10BitSupported) " 10b" else ""}", state.preferHevc) { viewModel.updateCodecConfig(state.bitrateMbps, true) }
+                                          OptionChip("HEVC", state.preferHevc) { viewModel.updateCodecConfig(state.bitrateMbps, true) }
                                           OptionChip("H.264", !state.preferHevc) { viewModel.updateCodecConfig(state.bitrateMbps, false) }
                                       }
                                       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2026,7 +2102,7 @@ jobs:
           keytool -genkeypair -v -keystore app/release.jks -alias cinecolor \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass cinecolor_pass -keypass cinecolor_pass \
-            -dname "CN=CineColorReno, OU=Cinema, O=Offline, L=VN, C=VN"
+            -dname "CN=CameraLUT, OU=Cinema, O=Offline, L=VN, C=VN"
 
       - name: Accept Android SDK Licenses & Build Signed Release APK
         run: |
@@ -2036,5 +2112,5 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CineColorReno-Release-APK
+          name: CameraLUT-Release-APK
           path: app/build/outputs/apk/release/app-release.apk
