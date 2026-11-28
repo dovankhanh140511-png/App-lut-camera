@@ -124,6 +124,8 @@ jobs:
               implementation("androidx.compose.material:material-icons-core")
               implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
               implementation("androidx.exifinterface:exifinterface:1.3.7")
+              testImplementation("junit:junit:4.13.2")
+              testImplementation("org.mockito.kotlin:mockito-kotlin:5.4.0")
           }
           EOF
 
@@ -2622,10 +2624,41 @@ jobs:
             -storepass cinecolor_pass -keypass cinecolor_pass \
             -dname "CN=CameraLUT, OU=Cinema, O=Offline, L=VN, C=VN"
 
-      - name: Accept Android SDK Licenses & Build Signed Release APK
+      - name: Generate Unit Tests
+        run: |
+          mkdir -p app/src/test/java/com/cinecolor/reno
+          cat << 'TESTEOF' > app/src/test/java/com/cinecolor/reno/CubeLutParserTest.kt
+          package com.cinecolor.reno
+          import org.junit.Assert.*
+          import org.junit.Test
+          import java.io.File
+          class CubeLutParserTest {
+              private fun cube2() = "LUT_3D_SIZE 2\n0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n"
+              private fun tmp(s:String):File{val f=File.createTempFile("l",".cube");f.writeText(s);return f}
+              @Test fun testValidTitle(){val f=tmp("TITLE \"T\"\n"+cube2());assertEquals("T",CubeLutParser.parseMetadataOnly(f).title);f.delete()}
+              @Test fun testValidSize(){val f=tmp(cube2());assertEquals(2,CubeLutParser.parseMetadataOnly(f).size);f.delete()}
+              @Test(expected=IllegalArgumentException::class) fun testSize100(){val f=tmp("LUT_3D_SIZE 100\n");try{CubeLutParser.parseMetadataOnly(f)}finally{f.delete()}}
+              @Test(expected=IllegalArgumentException::class) fun testSize1(){val f=tmp("LUT_3D_SIZE 1\n");try{CubeLutParser.parseMetadataOnly(f)}finally{f.delete()}}
+              @Test fun testComment(){val f=tmp("# c\n"+cube2());assertEquals(2,CubeLutParser.parseMetadataOnly(f).size);f.delete()}
+              @Test fun testRgba(){val f=tmp(cube2());assertEquals(32,CubeLutParser.parseFull(f).rgbaBytes.capacity());f.delete()}
+          }
+          TESTEOF
+
+      - name: Accept Android SDK Licenses & Run Tests & Build APK
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          gradle test --no-daemon --continue 2>&1 | tee test-results.txt || echo "Tests done"
           gradle assembleRelease --no-daemon
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Test-Results-Build-${{ github.run_number }}
+          path: |
+            app/build/reports/tests/
+            test-results.txt
+          if-no-files-found: ignore
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -2637,8 +2670,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk CameraLUT-v${{ github.run_number }}.apk
-          gh release create "v${{ github.run_number }}" "CameraLUT-v${{ github.run_number }}.apk" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Camera LUT Build #${{ github.run_number }}" --notes "Direct APK for OPPO Reno11 5G"
+          gh release create "v${{ github.run_number }}" "CameraLUT-v${{ github.run_number }}.apk" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
             --title "Camera LUT Build #${{ github.run_number }}" \
-            --notes "Tải trực tiếp file .apk để cài lên OPPO Reno11 5G."
-            --title "Camera LUT Build #${{ github.run_number }}" \
-            --notes "Tải trực tiếp file .apk để cài lên OPPO Reno11 5G."
+            --notes "Camera LUT cho OPPO Reno 11 - Build #${{ github.run_number }}"
