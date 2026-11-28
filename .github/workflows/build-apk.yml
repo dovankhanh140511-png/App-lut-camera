@@ -2637,9 +2637,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/release/app-release.apk CameraLUT-v${{ github.run_number }}.apk
-          gh release create "v${{ github.run_number }}" "CameraLUT-v${{ github.run_number }}.apk" \
-            --repo "${{ github.repository }}" \
-            --target "${{ github.sha }}" \
+          gh release create "v${{ github.run_number }}" "CameraLUT-v${{ github.run_number }}.apk" --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Camera LUT Build #${{ github.run_number }}" --notes "Direct APK for OPPO Reno11 5G"
             --title "Camera LUT Build #${{ github.run_number }}" \
             --notes "Tải trực tiếp file .apk để cài lên OPPO Reno11 5G."
             --title "Camera LUT Build #${{ github.run_number }}" \
