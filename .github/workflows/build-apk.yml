@@ -81,8 +81,8 @@ jobs:
                   applicationId = "com.cinecolor.reno"
                   minSdk = 30
                   targetSdk = 35
-                  versionCode = 9
-                  versionName = "2.6.1"
+                  versionCode = 10
+                  versionName = "2.6.2"
               }
 
               signingConfigs {
@@ -418,7 +418,7 @@ jobs:
           }
 
           data class ManualCameraSettings(
-              val fps: Int = 60, val isShutterAuto: Boolean = true, val shutterDenominator: Int = 120, val shutterAngle180Sync: Boolean = true,
+              val fps: Int = 30, val force60Fps: Boolean = false, val isShutterAuto: Boolean = true, val shutterDenominator: Int = 60, val shutterAngle180Sync: Boolean = true,
               val isIsoAuto: Boolean = true, val iso: Int = 200, val aeLocked: Boolean = false,
               val isWbAuto: Boolean = true, val wbKelvin: Int = 5500, val wbTint: Int = 0, val wbLocked: Boolean = false,
               val isFocusAuto: Boolean = true, val focusNormalized: Float = 0.5f, val oisEnabled: Boolean = true
@@ -600,7 +600,9 @@ jobs:
               private var cameraWidth = 1920; private var cameraHeight = 1080
               @Volatile private var previewDisplayRotation = Surface.ROTATION_0
               @Volatile private var recordingDisplayRotation = Surface.ROTATION_0
+              @Volatile private var recordingTargetFps = 30
               private var recordingFirstFrameTsNs = -1L
+              private var recordingNextExpectedCamTsNs = -1L
               private var lastEncodedPtsNs = -1L
 
               private var cameraProgram = 0; private var photoProgram = 0; private var cameraTexId = 0; private var dummyLutTexId = 0
@@ -670,11 +672,12 @@ jobs:
 
               fun onPreviewTextureDestroyed() { retainedPreviewSt = null; detachPreviewSurfaceOnly() }
 
-              fun attachEncoderSurface(surface: Surface, width: Int, height: Int, displayRotation: Int) {
+              fun attachEncoderSurface(surface: Surface, width: Int, height: Int, displayRotation: Int, targetFps: Int) {
                   recordingDisplayRotation = displayRotation
+                  recordingTargetFps = targetFps.coerceIn(15, 120)
                   glHandler?.post {
                       if (engineReleased.get() || eglConfig == null) return@post; videoWidth = width; videoHeight = height
-                      recordingFirstFrameTsNs = -1L; lastEncodedPtsNs = -1L
+                      recordingFirstFrameTsNs = -1L; recordingNextExpectedCamTsNs = -1L; lastEncodedPtsNs = -1L
                       if (encoderEglSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, encoderEglSurface)
                       encoderEglSurface = EGL14.eglCreateWindowSurface(eglDisplay, eglConfig, surface, intArrayOf(EGL14.EGL_NONE), 0)
                       isRecordingActive = (encoderEglSurface != EGL14.EGL_NO_SURFACE)
@@ -683,7 +686,7 @@ jobs:
 
               fun detachEncoderSurface() {
                   val latch = CountDownLatch(1); glHandler?.post {
-                      isRecordingActive = false; recordingFirstFrameTsNs = -1L; lastEncodedPtsNs = -1L
+                      isRecordingActive = false; recordingFirstFrameTsNs = -1L; recordingNextExpectedCamTsNs = -1L; lastEncodedPtsNs = -1L
                       if (encoderEglSurface != EGL14.EGL_NO_SURFACE) {
                           makeCurrent(if (previewEglSurface != EGL14.EGL_NO_SURFACE) previewEglSurface else pbufferSurface)
                           EGL14.eglDestroySurface(eglDisplay, encoderEglSurface); encoderEglSurface = EGL14.EGL_NO_SURFACE
@@ -817,14 +820,27 @@ jobs:
 
                   val cfg = renderConfig; val cachedLut = activeLutId?.let { lutCache[it] }; val elapsedSec = ((System.nanoTime() - startTimeNs) / 1_000_000_000.0).toFloat()
                   if (hasEncoder) {
-                      if (recordingFirstFrameTsNs < 0L) recordingFirstFrameTsNs = ts
-                      var relTsNs = (ts - recordingFirstFrameTsNs).coerceAtLeast(0L)
-                      if (relTsNs <= lastEncodedPtsNs) relTsNs = lastEncodedPtsNs + 1_000_000L
-                      lastEncodedPtsNs = relTsNs
-                      makeCurrent(encoderEglSurface); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glViewport(0, 0, videoWidth, videoHeight)
-                      computeDisplayMvpMatrix(videoWidth, videoHeight, recordingDisplayRotation, fit = false, mvpMatrix)
-                      renderCameraPass(mvpMatrix, cfg.bakeLut, cachedLut, false, cfg, elapsedSec, videoWidth, videoHeight)
-                      EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, relTsNs); EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface); onRecordingFrameEncoded(relTsNs)
+                      val intervalNs = 1_000_000_000L / recordingTargetFps.coerceIn(15, 120)
+                      val toleranceNs = 4_000_000L
+                      val shouldEncode = if (recordingFirstFrameTsNs < 0L) {
+                          recordingFirstFrameTsNs = ts
+                          recordingNextExpectedCamTsNs = ts + intervalNs
+                          true
+                      } else if (ts + toleranceNs >= recordingNextExpectedCamTsNs) {
+                          recordingNextExpectedCamTsNs = if (ts - recordingNextExpectedCamTsNs > intervalNs * 2L) ts + intervalNs else recordingNextExpectedCamTsNs + intervalNs
+                          true
+                      } else {
+                          false
+                      }
+                      if (shouldEncode) {
+                          var relTsNs = (ts - recordingFirstFrameTsNs).coerceAtLeast(0L)
+                          if (relTsNs <= lastEncodedPtsNs) relTsNs = lastEncodedPtsNs + 1_000_000L
+                          lastEncodedPtsNs = relTsNs
+                          makeCurrent(encoderEglSurface); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glViewport(0, 0, videoWidth, videoHeight)
+                          computeDisplayMvpMatrix(videoWidth, videoHeight, recordingDisplayRotation, fit = false, mvpMatrix)
+                          renderCameraPass(mvpMatrix, cfg.bakeLut, cachedLut, false, cfg, elapsedSec, videoWidth, videoHeight)
+                          EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, relTsNs); EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface); onRecordingFrameEncoded(relTsNs)
+                      }
                   }
                   if (hasPreview) {
                       makeCurrent(previewEglSurface); GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0); GLES30.glViewport(0, 0, previewWidth, previewHeight)
@@ -1260,7 +1276,7 @@ jobs:
                       }
                   }
 
-                  val wantHighSpeed = (mode == CaptureMode.VIDEO && settings.fps >= 60 && !hasNormal60 && hsSupported)
+                  val wantHighSpeed = (mode == CaptureMode.VIDEO && settings.fps >= 60 && hsSupported && (settings.force60Fps || !hasNormal60))
                   runCatching {
                       cameraManager.openCamera(lens.cameraIdToOpen, object : CameraDevice.StateCallback() {
                           override fun onOpened(device: CameraDevice) { cameraDevice = device; createSession(usePreviewTemplate = (mode == CaptureMode.PHOTO), useHighSpeed = wantHighSpeed) }
@@ -1286,7 +1302,7 @@ jobs:
                       override fun onConfigureFailed(session: CameraCaptureSession) {
                           if (useHighSpeed) createSession(usePreviewTemplate = false, useHighSpeed = false)
                           else if (!usePreviewTemplate) createSession(usePreviewTemplate = true, useHighSpeed = false)
-                          else if (currentSettings.fps > 30) { currentSettings = currentSettings.copy(fps = 30); onFpsFallback(30); createSession(usePreviewTemplate = true, useHighSpeed = false) }
+                          else if (currentSettings.fps > 30) { currentSettings = currentSettings.copy(fps = 30, force60Fps = false); onFpsFallback(30); createSession(usePreviewTemplate = true, useHighSpeed = false) }
                           else onCameraError("Lỗi cấu hình luồng Camera")
                       }
                   }
@@ -1299,15 +1315,17 @@ jobs:
               }
 
               fun updateManualSettings(settings: ManualCameraSettings) {
-                  val needSessionReset = (currentMode == CaptureMode.VIDEO && ((settings.fps >= 60) != (currentSettings.fps >= 60)))
+                  val fpsOrForceChanged = (currentMode == CaptureMode.VIDEO && (settings.fps != currentSettings.fps || settings.force60Fps != currentSettings.force60Fps))
                   currentSettings = settings
-                  if (needSessionReset && cameraDevice != null && currentSurfaceTexture != null) {
+                  if (fpsOrForceChanged && cameraDevice != null && currentSurfaceTexture != null) {
                       val chars = activeChars; val map = chars?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                       val hasNormal60 = chars?.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.any { it.upper >= 60 } == true
                       val hsSupported = map != null && map.highSpeedVideoSizes.any { it.width == chosenStreamSize.width && it.height == chosenStreamSize.height } &&
                           map.getHighSpeedVideoFpsRangesFor(chosenStreamSize).any { it.upper >= 60 }
-                      val wantHs = (settings.fps >= 60 && !hasNormal60 && hsSupported)
-                      if (wantHs != isHighSpeedActive) { runCatching { captureSession?.close() }; captureSession = null; createSession(false, wantHs); return }
+                      val wantHs = (settings.fps >= 60 && hsSupported && (settings.force60Fps || !hasNormal60))
+                      runCatching { captureSession?.close() }; captureSession = null
+                      createSession(false, wantHs)
+                      return
                   }
                   previewBuilder?.let { applySettings(it, isHighSpeedActive); updateRepeating() }
               }
@@ -1364,8 +1382,19 @@ jobs:
                   } else {
                       val ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                       if (ranges != null && ranges.isNotEmpty()) {
-                          val exactFixed = ranges.firstOrNull { it.lower == s.fps && it.upper == s.fps }
-                          val bestRange = exactFixed ?: ranges.minByOrNull { r -> (if (s.fps in r.lower..r.upper) 0 else 200) + abs(r.upper - s.fps) * 15 + (r.upper - r.lower) }
+                          val bestRange = if (s.force60Fps && s.fps >= 60) {
+                              ranges.firstOrNull { it.lower >= 60 && it.upper >= 60 }
+                                  ?: ranges.filter { it.upper >= 60 }.maxByOrNull { it.lower }
+                                  ?: ranges.maxByOrNull { it.upper }
+                          } else if (s.fps <= 30) {
+                              val capped = ranges.filter { it.upper <= s.fps }
+                              val pool = if (capped.isNotEmpty()) capped.toTypedArray() else ranges
+                              pool.firstOrNull { it.lower == s.fps && it.upper == s.fps }
+                                  ?: pool.minByOrNull { r -> (if (s.fps in r.lower..r.upper) 0 else 200) + abs(r.upper - s.fps) * 15 + (r.upper - r.lower) }
+                          } else {
+                              ranges.firstOrNull { it.lower == s.fps && it.upper == s.fps }
+                                  ?: ranges.minByOrNull { r -> (if (s.fps in r.lower..r.upper) 0 else 200) + abs(r.upper - s.fps) * 15 + (r.upper - r.lower) }
+                          }
                           if (bestRange != null) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
                       }
                   }
@@ -1506,7 +1535,7 @@ jobs:
                       if (uri != null) refreshRecentMedia()
                       showToast(if (uri != null) "Đã lưu ảnh vào Kho ảnh (DCIM/CameraLUT)" else "Lỗi lưu ảnh")
                   },
-                  onFpsFallback = { fb -> _uiState.update { it.copy(settings = it.settings.copy(fps = fb)) }; showToast("Cảm biến tự hạ về ${fb}fps để ổn định") },
+                  onFpsFallback = { fb -> _uiState.update { it.copy(settings = it.settings.copy(fps = fb, force60Fps = false)) }; showToast("Cảm biến tự hạ về ${fb}fps để ổn định") },
                   onCameraError = { msg -> showToast(msg) }
               )
 
@@ -1540,7 +1569,7 @@ jobs:
               fun updateResolution(res: VideoResolution) {
                   if (_uiState.value.isRecording) return; val st = surfaceTexture ?: return; val lens = _uiState.value.activeLens ?: return
                   val nextSettings = if (res == VideoResolution.UHD_4K && _uiState.value.settings.fps > 30) {
-                      showToast("4K mặc định 30fps (có thể thử 60fps ở mục FPS)"); _uiState.value.settings.copy(fps = 30)
+                      showToast("4K mặc định 30fps (có thể thử Ép 60fps ở mục FPS)"); _uiState.value.settings.copy(fps = 30, force60Fps = false)
                   } else _uiState.value.settings
                   _uiState.update { it.copy(resolution = res, settings = nextSettings, activeSheet = ActiveHudSheet.NONE) }
                   cameraController.openCamera(lens, st, res, _uiState.value.captureMode, nextSettings)
@@ -1581,8 +1610,9 @@ jobs:
                   } else {
                       val res = _uiState.value.resolution; val rot = displayRotation; val isPortrait = (rot == Surface.ROTATION_0 || rot == Surface.ROTATION_180)
                       val w = if (isPortrait) res.height else res.width; val h = if (isPortrait) res.width else res.height
-                      val encSurf = videoRecorder.start(VideoRecordingSpec(w, h, _uiState.value.settings.fps, _uiState.value.bitrateMbps * 1_000_000, _uiState.value.preferHevc, _uiState.value.recordAudio, 0))
-                      glEngine.attachEncoderSurface(encSurf, w, h, rot)
+                      val targetFps = _uiState.value.settings.fps
+                      val encSurf = videoRecorder.start(VideoRecordingSpec(w, h, targetFps, _uiState.value.bitrateMbps * 1_000_000, _uiState.value.preferHevc, _uiState.value.recordAudio, 0))
+                      glEngine.attachEncoderSurface(encSurf, w, h, rot, targetFps)
                       _uiState.update { it.copy(isRecording = true, activeSheet = ActiveHudSheet.NONE) }
                       if (_uiState.value.autoHideHudOnRecord) {
                           viewModelScope.launch {
@@ -1887,7 +1917,7 @@ jobs:
                               Row(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                   StatusPill("LENS", state.activeLens?.option?.label ?: "1x", state.activeSheet == ActiveHudSheet.LENS) { viewModel.toggleSheet(ActiveHudSheet.LENS) }
                                   StatusPill("RES", state.resolution.label, state.activeSheet == ActiveHudSheet.RES) { viewModel.toggleSheet(ActiveHudSheet.RES) }
-                                  StatusPill("FPS", "${s.fps}", state.activeSheet == ActiveHudSheet.FPS) { viewModel.toggleSheet(ActiveHudSheet.FPS) }
+                                  StatusPill("FPS", if (s.force60Fps) "60F" else "${s.fps}", state.activeSheet == ActiveHudSheet.FPS) { viewModel.toggleSheet(ActiveHudSheet.FPS) }
                                   StatusPill("SHUTTER", if (s.isShutterAuto) "AUTO" else "1/${s.shutterDenominator}", state.activeSheet == ActiveHudSheet.SHUTTER) { viewModel.toggleSheet(ActiveHudSheet.SHUTTER) }
                                   StatusPill("ISO", if (s.isIsoAuto) "AUTO" else "${s.iso}", state.activeSheet == ActiveHudSheet.ISO) { viewModel.toggleSheet(ActiveHudSheet.ISO) }
                                   StatusPill("WB", if (s.isWbAuto) "AUTO" else "${s.wbKelvin}K", state.activeSheet == ActiveHudSheet.WB) { viewModel.toggleSheet(ActiveHudSheet.WB) }
@@ -2030,12 +2060,22 @@ jobs:
                                               }
                                           }
                                           ActiveHudSheet.FPS -> {
-                                              val hint = if (state.resolution == VideoResolution.UHD_4K) "4K mặc định 30fps · 60fps thử nghiệm" else "1080p hỗ trợ khóa 60fps"
+                                              val hint = if (state.resolution == VideoResolution.UHD_4K) "4K mặc định 30fps · Bật Ép 60 FPS để thử 60fps" else "Chọn chuẩn FPS xuất video"
                                               Text("$hint (${state.hwFpsDebug})", style = MonoStyle.copy(fontSize = 10.sp, color = TextMuted))
-                                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                              Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                   listOf(24, 25, 30, 60).forEach { fVal ->
                                                       val label = if (state.resolution == VideoResolution.UHD_4K && fVal == 60) "60 (Exp)" else "$fVal FPS"
-                                                      OptionChip(label, s.fps == fVal) { viewModel.updateSettings { it.copy(fps = fVal) } }
+                                                      OptionChip(label, s.fps == fVal && !s.force60Fps) {
+                                                          viewModel.updateSettings { it.copy(fps = fVal, force60Fps = false) }
+                                                      }
+                                                  }
+                                              }
+                                              Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                  OptionChip("Ép quay 60 FPS: ${if (s.force60Fps) "BẬT" else "TẮT"}", s.force60Fps) {
+                                                      viewModel.updateSettings { cur ->
+                                                          if (!cur.force60Fps) cur.copy(fps = 60, force60Fps = true)
+                                                          else cur.copy(force60Fps = false)
+                                                      }
                                                   }
                                               }
                                           }
